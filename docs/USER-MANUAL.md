@@ -1,4 +1,4 @@
-# User manual — Chrome Profile Backup & Restore Manager v0.1.3
+# User manual — Chrome Profile Backup & Restore Manager v0.1.4
 
 ## The one job this app is built for
 
@@ -8,9 +8,11 @@ After reinstalling Windows + Chrome + this app, you restore the package and
 **all profiles appear in Chrome's profile picker with their original names**.
 You then open each profile and sign in to its Gmail account again.
 
-> Saved passwords / cookies / Gmail sessions are protected by Windows (DPAPI)
-> and may not work on a new Windows. History, bookmarks, extensions and
-> settings are preserved. This is a Windows limit, not an app bug.
+> Saved passwords / cookies / Gmail sessions are locked by Windows (DPAPI +
+> Chrome app-bound encryption) to the old Windows user and cannot be unlocked
+> on a new Windows/PC by copying files. Chrome will ask you to sign in again
+> — expected, and **no data loss**: history, bookmarks, extensions, settings
+> and open tabs are restored. See "Login transfer help" below.
 
 ## Dashboard
 
@@ -123,10 +125,13 @@ picture when present, otherwise a coloured initial), name, directory
    `Local State` is kept aside as `Local State.corrupt-<time>` and rebuilt;
    stale registrations (folder missing) are reported, not deleted. Space is
    checked for profiles + safety backup + temp decrypted package together.
-8. The restore-complete dialog can **open each restored profile directly in
-   Chrome** to check it. Or open Chrome → profile icon (top-right) → your
-   profiles should be listed with original names/avatars. Sign in to each
-   Gmail account manually.
+8. The restore-complete dialog lists **every restored profile** (scrollable,
+   100+ safe) with an **Open in Chrome** button each, plus **Login transfer
+   help** and **Open Password Manager** buttons; its Close button is always
+   visible at the bottom. Or open Chrome → profile icon (top-right) → your
+   profiles should be listed with original names/avatars. Chrome will ask
+   you to sign in again (see below) — your open tabs/session come back via
+   Chrome's restore prompt.
 9. Changed your mind? **Undo Last Restore** (Restore page, Chrome closed)
    removes the profiles that restore added and puts back the previous
    `Local State` and any overwritten profiles from the safety backup.
@@ -149,6 +154,36 @@ folder, encryption/cache/registry defaults, auto naming, compression,
 verify level, dark/light theme.
 The backup password is **never** a setting and is never stored.
 
+## Login transfer help — why Chrome asks you to sign in again
+
+Saved passwords, cookies and Gmail/website sessions are encrypted by Windows
+(DPAPI) and Chrome's app-bound encryption, tied to the **old Windows user
+account**. On a new Windows or another PC those files cannot be unlocked by
+copying them, and there is no safe permanent way around that. This app does
+not extract passwords or bypass Windows encryption.
+
+**No data loss:** history, bookmarks, extensions, settings, profile
+names/avatars and open tabs/session are restored. You sign in **once** in
+each profile and Chrome keeps you signed in after that. If a profile was
+signed in to Chrome with sync on, Google Password Manager may already hold
+its passwords and they return with sync after sign-in.
+
+**Official Chrome password transfer (CSV), per profile:**
+
+1. On the **source PC**, in each profile, open
+   `chrome://password-manager/settings`, click **Export passwords**, confirm
+   with your Windows sign-in, save the CSV somewhere safe (USB/external).
+2. On **this PC**, in the matching restored profile, open the same page,
+   click **Import passwords**, choose that profile's CSV. (No Import button?
+   Update Chrome first.)
+3. ⚠ The CSV is **plain text** — anyone who gets it can read every password.
+   **Delete it securely right after importing** (delete + empty Recycle Bin)
+   on both PCs and the USB drive.
+
+Cookies/Gmail sessions cannot be transferred this way — signing in once per
+profile is the supported route. In the app: **Dashboard / About / restore-
+complete dialog → Login transfer help**.
+
 ## Troubleshooting
 
 | Message | Meaning / fix |
@@ -162,9 +197,24 @@ The backup password is **never** a setting and is never stored.
 | "Not enough disk space" | Free space or choose a bigger destination (external SSD). Encrypted backups also need temp staging space. |
 | Backup marked **incomplete** | Some files could not be read (listed in the log). Back up again with the snapshot live mode or closed Chrome. |
 | Restored profiles don't show in Chrome | Make sure Chrome was fully closed during restore and you restored into the correct User Data folder. Check the restore report's Local State line. |
-| Passwords/Gmail sessions don't work after restore | Expected after a Windows reinstall (DPAPI). Sign in again manually; bookmarks/history/extensions should be present. |
+| Passwords/Gmail sessions don't work after restore | Expected on a new Windows/PC (DPAPI + app-bound encryption locked to the old Windows user). No data loss — sign in once per profile, or use Chrome's official password export/import CSV per profile (see Login transfer help). Delete the CSV securely after import. |
 
 ## Privacy
 
 Local only. No uploads, no cloud, no telemetry in this app. Backup packages
 contain sensitive profile data — encrypt them and store them safely.
+
+
+## Bookmarks — counted at backup, proven at restore
+
+Bookmarks are plain files (not DPAPI-locked) and show **without signing
+in**. The app counts bookmarks per profile at backup (health check + package
+manifest) and recounts them in the restored folder, so the restore-complete
+dialog shows e.g. "128 bookmark(s) restored" or "0 bookmarks (none in
+backup)" per profile. If a profile shows 0, its Bookmarks file was missing /
+empty on the source PC at backup time — nothing was lost in restore.
+
+Bookmarks restored but not visible? Press **Ctrl+Shift+B** to show the
+bookmarks bar, and check **chrome://bookmarks** (look in "Other bookmarks"
+too). Signing in with Chrome Sync may merge cloud bookmarks with the
+restored ones.

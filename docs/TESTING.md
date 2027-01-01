@@ -70,8 +70,8 @@ line each and a non-zero exit code on failure:
     JSON-escaped, which is what failed the v0.1.2 Windows CI run (test bug,
     rewrite itself was correct).
 
-Latest local run (Linux VM, .NET 8 SDK): **139 passed, 0 failed** (v0.1.3;
-v0.1.2 was 110, v0.1.1 was 84, v0.1.0 was 66).
+Latest local run (Linux VM, .NET 8 SDK): **156 passed, 0 failed** (v0.1.4;
+v0.1.3 was 139, v0.1.2 was 110, v0.1.1 was 84, v0.1.0 was 66).
 The WinForms app also compile-checks on Linux via `EnableWindowsTargeting`,
 and the self-contained win-x64 publish was verified locally
 (single-file exe ≈ 72 MB compressed). The app itself can only *run* on
@@ -81,7 +81,7 @@ Windows — see manual tests below.
 
 `.github/workflows/build.yml` (windows-latest): runs the Core tests,
 publishes the self-contained win-x64 app, compiles the Inno Setup installer,
-uploads `ChromeProfileBackup-Setup-v0.1.3.exe`.
+uploads `ChromeProfileBackup-Setup-v0.1.4.exe`.
 
 ## Manual tests still required before calling it production-ready
 
@@ -120,7 +120,7 @@ These need real Windows + real Chrome and must not be skipped:
    existing keys are exported; restore with registry ticked (policy keys
    skipped by default); HKLM without admin reports cleanly.
 8. **Installer:** fresh install, desktop shortcut, `.cpb` association,
-   uninstall (packages/profiles untouched), version shown as v0.1.3 in
+   uninstall (packages/profiles untouched), version shown as v0.1.4 in
    installer, app title and About.
 9. **100+ real profiles:** detection/backup/restore timing with the owner's
    real profile count.
@@ -143,3 +143,8 @@ These need real Windows + real Chrome and must not be skipped:
 
 Record results (profile count, package size, times, screenshots of the
 profile picker) before any public release.
+
+5. Bookmarks proof: back up a profile with bookmarks and one without a
+   Bookmarks file; health check shows counts / 0-bookmarks warning;
+   restore-complete dialog shows per-profile counts ("N restored" vs
+   "0 (none in backup)"); Ctrl+Shift+B / chrome://bookmarks note visible.
