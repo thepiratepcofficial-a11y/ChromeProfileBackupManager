@@ -1,7 +1,7 @@
 ; Chrome Profile Backup & Restore Manager - Inno Setup installer script
 ; Build (see .github/workflows/build.yml):
 ;   ISCC.exe /DSourceDir=<publish folder> /DOutputDir=<output folder> installer\ChromeProfileBackup.iss
-; Produces: ChromeProfileBackup-Setup-v0.1.3.exe
+; Produces: ChromeProfileBackup-Setup-v0.1.4.exe
 
 #ifndef SourceDir
   #define SourceDir "..\publish"
@@ -11,7 +11,7 @@
 #endif
 
 #define AppName "Chrome Profile Backup & Restore Manager"
-#define AppVersion "0.1.3"
+#define AppVersion "0.1.4"
 #define AppPublisher "Isaac PC"
 #define AppExeName "ChromeProfileBackup.exe"
 
