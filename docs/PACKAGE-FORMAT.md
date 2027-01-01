@@ -22,9 +22,12 @@ Entry timestamps preserve the source files' last-write times (UTC).
 {
   "formatVersion": 1,
   "appName": "Chrome Profile Backup & Restore Manager",
-  "appVersion": "0.1.2",
+  "appVersion": "0.1.3",
   "createdUtc": "2027-01-01T05:00:00Z",
-  "sourceUserDataPath": "C:\\Users\\...\\AppData\\Local\\Google\\Chrome\\User Data",
+  "backupId": "<unique package id, v0.1.3+; absent in older packages>",
+  "sourceUserDataPath": "C:\\Users\\Isaac PC\\AppData\\Local\\Google\\Chrome\\User Data",
+  "sourceUserProfilePath": "C:\\Users\\Isaac PC",   // v0.1.3+; older: derived from sourceUserDataPath
+  "sourceUserName": "Isaac PC",                      // v0.1.3+
   "sourceMachineName": "DESKTOP-...",
   "encrypted": true,
   "backupMode": "live-vss",    // closed-chrome | live-vss | live-shared-copy (absent in v0.1.0 = closed-chrome)
@@ -126,3 +129,15 @@ Profile files are preserved byte-for-byte, but Chrome encrypts saved
 passwords/cookies with Windows DPAPI (`os_crypt`). On a different Windows
 installation those secrets may not decrypt. The format makes no attempt to
 bypass OS protection; manual re-login is the expected path.
+
+## Restore-time path remapping (v0.1.3)
+
+Every Windows has its own username, so absolute paths stored inside profile
+text/JSON files (`Preferences`, `Secure Preferences`, `Bookmarks`, small
+`*.json`) and in the merged `Local State` are rewritten on restore:
+old profile folder → folder actually restored as, old User Data path →
+destination User Data, old `C:\Users\<old name>` → destination user root.
+Plain, JSON-escaped (`C:\\Users\\...`) and forward-slash spellings are all
+handled, case-insensitively, at path boundaries only. Binary stores
+(LevelDB/SQLite) are never rewritten. Packages from v0.1.1/v0.1.2 restore
+unchanged (missing manifest fields are derived from `sourceUserDataPath`).

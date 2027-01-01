@@ -58,8 +58,20 @@ line each and a non-zero exit code on failure:
     absolute old-folder paths in a remapped profile's `Preferences` are
     rewritten to the new folder.
 
-Latest local run (Linux VM, .NET 8 SDK): **110 passed, 0 failed** (v0.1.2;
-v0.1.1 was 84, v0.1.0 was 66).
+14. v0.1.3 hardening: Windows username path remapping with Windows-style
+    paths on Linux (`C:\Users\Isaac PC\...` space-in-username, JSON-escaped,
+    plain and forward-slash spellings, `Profile 1` vs `Profile 12` boundary);
+    backup filename collision auto-renames and never overwrites; duplicate
+    account/name detection; stale registration reporting; corrupt destination
+    `Local State` kept as `.corrupt-<time>` + fresh registration; undo restore
+    (added profile removed, previous `Local State` restored exactly, second
+    undo refused); history missing-file marker. The remapped-Preferences check
+    parses the JSON value — on Windows the raw file holds the path
+    JSON-escaped, which is what failed the v0.1.2 Windows CI run (test bug,
+    rewrite itself was correct).
+
+Latest local run (Linux VM, .NET 8 SDK): **139 passed, 0 failed** (v0.1.3;
+v0.1.2 was 110, v0.1.1 was 84, v0.1.0 was 66).
 The WinForms app also compile-checks on Linux via `EnableWindowsTargeting`,
 and the self-contained win-x64 publish was verified locally
 (single-file exe ≈ 72 MB compressed). The app itself can only *run* on
@@ -69,7 +81,7 @@ Windows — see manual tests below.
 
 `.github/workflows/build.yml` (windows-latest): runs the Core tests,
 publishes the self-contained win-x64 app, compiles the Inno Setup installer,
-uploads `ChromeProfileBackup-Setup-v0.1.2.exe`.
+uploads `ChromeProfileBackup-Setup-v0.1.3.exe`.
 
 ## Manual tests still required before calling it production-ready
 
@@ -108,7 +120,7 @@ These need real Windows + real Chrome and must not be skipped:
    existing keys are exported; restore with registry ticked (policy keys
    skipped by default); HKLM without admin reports cleanly.
 8. **Installer:** fresh install, desktop shortcut, `.cpb` association,
-   uninstall (packages/profiles untouched), version shown as v0.1.2 in
+   uninstall (packages/profiles untouched), version shown as v0.1.3 in
    installer, app title and About.
 9. **100+ real profiles:** detection/backup/restore timing with the owner's
    real profile count.
@@ -118,6 +130,16 @@ These need real Windows + real Chrome and must not be skipped:
     space; Browse to a custom folder, restart app — custom folder kept;
     destination on `C:` shows same-drive warning in note + health check;
     health check blocks when destination free space is clearly insufficient.
+
+11. **v0.1.3 safeguards:** restore the same backup twice → duplicate warning;
+    back up twice with the same file name → second package time-suffixed, first
+    untouched; restore, then **Undo Last Restore** (Chrome closed) → added
+    profiles gone, previous state back; restore-complete dialog opens a
+    restored profile in Chrome; restore with Chrome in the tray/background →
+    message explains how to exit fully.
+12. **Different username:** back up under one Windows user, restore under a
+    different username (space in name if possible) → profiles in picker,
+    download folder points at the new user's folder.
 
 Record results (profile count, package size, times, screenshots of the
 profile picker) before any public release.

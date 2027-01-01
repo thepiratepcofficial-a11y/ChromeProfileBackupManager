@@ -1,4 +1,4 @@
-# User manual — Chrome Profile Backup & Restore Manager v0.1.2
+# User manual — Chrome Profile Backup & Restore Manager v0.1.3
 
 ## The one job this app is built for
 
@@ -49,7 +49,9 @@ picture when present, otherwise a coloured initial), name, directory
    space. Plug in an external drive and press **Auto-select best drive**
    to re-pick, or **Browse…**/type your own folder — a folder you choose
    yourself is never overridden. File name is auto-named
-   `Chrome_Backup_YYYY_MM_DD.cpb` by default.
+   `Chrome_Backup_YYYY_MM_DD.cpb` by default. If a backup with that name
+   already exists it is **never overwritten** — the new backup is saved
+   with a time suffix instead and the app tells you the final name.
 3. **Encryption ON (recommended):** set a password (min 8 characters) and
    confirm it. The password is never stored; forgetting it means the backup
    can never be opened. Turning encryption off shows a warning — the package
@@ -75,7 +77,9 @@ picture when present, otherwise a coloured initial), name, directory
 
 ## Restore Backup
 
-1. Install Chrome, open it once, **close it completely**.
+1. Install Chrome, open it once, **close it completely** — including the
+   background/tray icon (system tray ^ arrow → right-click Chrome → Exit),
+   because Chrome can keep running with no window open.
 2. Choose the `.cpb` package, enter its password if encrypted, click
    **Open / Inspect**. The package's profiles are listed with names,
    accounts and sizes; invalid/corrupt packages and wrong passwords give a
@@ -106,11 +110,26 @@ picture when present, otherwise a coloured initial), name, directory
    **Overwrite existing** (⚠ replaces this PC's profiles; safety backup
    first if ticked) and **Skip existing** (those backup profiles are not
    restored). Nothing is overwritten silently, and Cancel restores nothing.
-6. **Start Restore.** Progress + a full restore report/log are shown,
-   including the original → restored folder mapping for any profile added
-   as new, and exactly what was done to `Local State`.
-7. Open Chrome → profile icon (top-right) → your profiles should be listed
-   with original names/avatars. Sign in to each Gmail account manually.
+6. If a backed-up profile's **account or name already exists on this PC**
+   (including restoring the same backup twice), a warning asks: add anyway,
+   skip those, or cancel — so you do not end up with confusing duplicate
+   profiles in the picker.
+7. **Start Restore.** Progress + a full restore report/log are shown,
+   including the original → restored folder mapping, exactly what was done
+   to `Local State`, and how many old Windows-user paths were updated.
+   **Every Windows has its own username** (`C:\Users\Isaac PC` vs
+   `C:\Users\Ahmed`): absolute paths inside restored profiles are rewritten
+   to this PC's user folders automatically. A corrupt destination
+   `Local State` is kept aside as `Local State.corrupt-<time>` and rebuilt;
+   stale registrations (folder missing) are reported, not deleted. Space is
+   checked for profiles + safety backup + temp decrypted package together.
+8. The restore-complete dialog can **open each restored profile directly in
+   Chrome** to check it. Or open Chrome → profile icon (top-right) → your
+   profiles should be listed with original names/avatars. Sign in to each
+   Gmail account manually.
+9. Changed your mind? **Undo Last Restore** (Restore page, Chrome closed)
+   removes the profiles that restore added and puts back the previous
+   `Local State` and any overwritten profiles from the safety backup.
 
 ## Backup History
 
@@ -134,7 +153,8 @@ The backup password is **never** a setting and is never stored.
 
 | Message | Meaning / fix |
 |---|---|
-| "Google Chrome is running" | Closed-Chrome backup/restore needs Chrome closed (restore always does — Chrome would overwrite restored data on exit). For backup, switch to Live backup to keep Chrome open. |
+| "Google Chrome is running" | Closed-Chrome backup/restore needs Chrome closed (restore always does — Chrome would overwrite restored data on exit). Chrome may be running in the background/tray with no window: tray ^ arrow → right-click Chrome → Exit. For backup, switch to Live backup to keep Chrome open. |
+| "Possible duplicate profiles" | Same account/name already on this PC, or this exact backup was already restored here. Add anyway only if you really want a second copy. |
 | Admin (UAC) prompt during live backup | Normal: creating a Volume Shadow Copy snapshot needs admin. Approve it, or decline and confirm the shared-read fallback (less consistent). |
 | "Chrome User Data folder not found" | Install Chrome and open it once, or set a custom path in Settings. |
 | "Local State file is missing/corrupted" | Chrome's registration file is damaged; backup is blocked because profiles could not be registered on restore. Open Chrome once to let it repair, or restore from an older package. |
