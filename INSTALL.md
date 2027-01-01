@@ -54,3 +54,13 @@ Windows Settings → Apps → "Chrome Profile Backup & Restore Manager" →
 Uninstall. Your backup packages and Chrome profiles are **not** deleted.
 App settings/history/logs remain in `%LOCALAPPDATA%\ChromeProfileBackupManager`
 and can be deleted manually.
+
+## Microsoft Store edition
+
+The Store edition (**Profile Backup & Restore Manager for Chrome**) is the
+same app packaged as MSIX; Windows signs/updates it, so no SmartScreen
+warning. Settings, history and logs live in the same
+`%LOCALAPPDATA%\ChromeProfileBackupManager` folder, `.cpb` files open with
+the app, and live backup still asks for one admin (UAC) prompt for the
+snapshot. Uninstalling from Settings → Apps removes the app only; backup
+packages and Chrome profiles are not deleted.
