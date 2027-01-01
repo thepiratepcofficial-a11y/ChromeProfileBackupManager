@@ -174,6 +174,16 @@ public sealed class Theme
             Cursor = Cursors.Hand,
         }, Role.Text);
 
+    public RadioButton MakeRadioButton(string text, bool isChecked = false) =>
+        Register(new RadioButton
+        {
+            Text = text,
+            Checked = isChecked,
+            AutoSize = true,
+            Font = new Font("Segoe UI", 10f),
+            Cursor = Cursors.Hand,
+        }, Role.Text);
+
     public DataGridView MakeGrid() =>
         Register(new DataGridView
         {

@@ -5,11 +5,16 @@ namespace ChromeProfileBackup.App;
 
 public sealed partial class MainForm
 {
-    private Label _backupSummary = null!, _backupStatus = null!, _registryKeysLabel = null!;
+    private Label _backupSummary = null!, _backupStatus = null!, _registryKeysLabel = null!,
+                  _destinationNote = null!;
+    private bool _settingDestination;   // true while code (auto-select/browse) sets the folder text
     private TextBox _backupFolder = null!, _backupFileName = null!,
                     _backupPassword = null!, _backupPasswordConfirm = null!, _backupLog = null!;
     private CheckBox _backupEncrypt = null!, _backupShowPassword = null!,
                      _backupIncludeCache = null!, _backupRegistry = null!;
+    private RadioButton _modeLive = null!, _modeClosed = null!;
+    private BackupMode SelectedBackupMode =>
+        _modeLive != null && _modeLive.Checked ? BackupMode.Live : BackupMode.ClosedChrome;
     private ComboBox _backupCompression = null!, _backupVerify = null!;
     private ProgressBar _backupProgress = null!;
     private Button _backupStart = null!, _backupCancel = null!, _backupOpenFolder = null!;
@@ -38,20 +43,62 @@ public sealed partial class MainForm
         _backupSummary = _theme.MakeLabel("", 11f, bold: true);
         Row(_backupSummary, 28);
 
-        Row(Caption("Destination folder (external SSD / USB recommended)"), 22);
+        Row(Caption("Backup mode"), 22);
+        _modeLive = _theme.MakeRadioButton(
+            "Live backup — Chrome can stay open (recommended; snapshot, one admin/UAC prompt)",
+            _settings.LiveBackupDefault);
+        Row(_modeLive, 26);
+        _modeClosed = _theme.MakeRadioButton(
+            "Closed-Chrome backup — most consistent (close Chrome first, no admin needed)",
+            !_settings.LiveBackupDefault);
+        Row(_modeClosed, 26);
+        _modeLive.CheckedChanged += (_, _) =>
+        {
+            if (!_modeLive.Checked) return;
+            _settings.LiveBackupDefault = true;
+            SettingsStore.Save(_settingsPath, _settings);
+        };
+        _modeClosed.CheckedChanged += (_, _) =>
+        {
+            if (!_modeClosed.Checked) return;
+            _settings.LiveBackupDefault = false;
+            SettingsStore.Save(_settingsPath, _settings);
+        };
+
+        Row(Caption("Destination folder — external drive or other partition recommended (auto-selected)"), 22);
         _backupFolder = _theme.MakeTextBox(
             string.IsNullOrWhiteSpace(_settings.DefaultBackupFolder)
                 ? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
                 : _settings.DefaultBackupFolder);
-        Row(_backupFolder, 30, width: 900);
+        Row(_backupFolder, 30, width: 720);
         var browseFolder = _theme.MakeButton("Browse…", width: 130);
-        browseFolder.Location = new Point(910, _backupFolder.Location.Y);
+        browseFolder.Location = new Point(730, _backupFolder.Location.Y);
         browseFolder.Click += (_, _) =>
         {
             var picked = PickFolder("Choose where the backup package will be saved", _backupFolder.Text);
-            if (picked != null) _backupFolder.Text = picked;
+            if (picked != null) SetDestination(picked, auto: false);
         };
         scroll.Controls.Add(browseFolder);
+        var autoDrive = _theme.MakeButton("Auto-select best drive", width: 180);
+        autoDrive.Location = new Point(870, _backupFolder.Location.Y);
+        autoDrive.Click += (_, _) => AutoSelectDestination();
+        scroll.Controls.Add(autoDrive);
+        _backupFolder.TextChanged += (_, _) =>
+        {
+            if (_settingDestination) return;
+            // Manual typing = the user's own choice; auto-select must not override it.
+            _settings.BackupDestinationUserChosen = true;
+            _settings.BackupDestinationIsAuto = false;
+            UpdateDestinationNote();
+        };
+        _backupFolder.Leave += (_, _) =>
+        {
+            _settings.DefaultBackupFolder = _backupFolder.Text.Trim();
+            SettingsStore.Save(_settingsPath, _settings);
+        };
+        _destinationNote = _theme.MakeLabel("", 9.5f, muted: true);
+        _destinationNote.AutoSize = false;
+        Row(_destinationNote, 40);
 
         Row(Caption("Backup file name"), 22);
         _backupFileName = _theme.MakeTextBox();
@@ -144,8 +191,119 @@ public sealed partial class MainForm
         UpdateBackupEncryptionUi();
     }
 
+    // ---------- Auto destination: external drive / other partition ----------
+
+    private long EstimatedBackupBytes()
+    {
+        if (_detection == null) return 0;
+        var selected = _detection.Profiles
+            .Where(p => _selectedProfiles.Contains(p.DirectoryName)).Sum(p => p.SizeBytes);
+        return selected > 0 ? selected : _detection.TotalSizeBytes;
+    }
+
+    private void SetDestination(string folder, bool auto)
+    {
+        _settingDestination = true;
+        _backupFolder.Text = folder;
+        _settingDestination = false;
+        _settings.DefaultBackupFolder = folder;
+        _settings.BackupDestinationIsAuto = auto;
+        _settings.BackupDestinationUserChosen = !auto;
+        SettingsStore.Save(_settingsPath, _settings);
+        UpdateDestinationNote();
+    }
+
+    /// <summary>Pick external drive, else other partition, else best non-system drive.
+    /// Never called over a destination the user explicitly chose (except via the button).</summary>
+    private void AutoSelectDestination()
+    {
+        var fallback = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        DriveChoice choice;
+        try
+        {
+            choice = DriveSelector.Choose(
+                DriveEnumerator.Enumerate(UserDataPath),
+                EstimatedBackupBytes(), fallback, UserDataPath);
+        }
+        catch
+        {
+            UpdateDestinationNote();
+            return;   // drive enumeration must never break the backup page
+        }
+        SetDestination(choice.Folder, auto: true);
+        _destinationNote.Text = choice.Kind switch
+        {
+            DriveChoiceKind.ExternalDrive =>
+                $"✓ Auto-selected {choice.Folder} — {choice.Reason}. " +
+                "Backup stays safe even if Windows is reinstalled.",
+            DriveChoiceKind.OtherPartition =>
+                $"✓ Auto-selected {choice.Folder} — {choice.Reason}. " +
+                "Safer than the Windows drive; an external drive is even better.",
+            DriveChoiceKind.InsufficientSpace =>
+                $"⚠ Auto-selected {choice.Folder} — {choice.Reason}. " +
+                "Free space there or connect a bigger external drive before backing up.",
+            _ =>
+                $"⚠ {choice.Folder} — {choice.Reason}. Connect an external drive or free a " +
+                "partition, then press \"Auto-select best drive\". A same-drive backup can be " +
+                "lost with a Windows reinstall or drive failure.",
+        };
+        _destinationNote.ForeColor =
+            choice.Kind is DriveChoiceKind.ExternalDrive or DriveChoiceKind.OtherPartition
+                ? _theme.Good : _theme.Warn;
+    }
+
+    /// <summary>Auto-apply on page load when allowed: first run, empty/old system-drive
+    /// default (Documents/Downloads on C:), or a previous auto choice (re-check drives,
+    /// e.g. an external drive was just plugged in). A user-chosen folder is left alone.</summary>
+    private void MaybeAutoSelectDestination()
+    {
+        if (!_settings.AutoSelectBackupDrive || _settings.BackupDestinationUserChosen)
+        {
+            UpdateDestinationNote();
+            return;
+        }
+        var current = _backupFolder.Text.Trim();
+        bool oldSystemDefault =
+            DriveSelector.IsSameDrive(current, UserDataPath) &&
+            (current.Equals(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                            StringComparison.OrdinalIgnoreCase) ||
+             current.EndsWith(@"\Downloads", StringComparison.OrdinalIgnoreCase) ||
+             current.EndsWith(@"\Documents", StringComparison.OrdinalIgnoreCase));
+        if (_settings.BackupDestinationIsAuto || string.IsNullOrWhiteSpace(current) || oldSystemDefault)
+            AutoSelectDestination();
+        else
+            UpdateDestinationNote();
+    }
+
+    private void UpdateDestinationNote()
+    {
+        if (_destinationNote == null) return;
+        var folder = _backupFolder.Text.Trim();
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            _destinationNote.Text = "Choose a destination — an external drive or another partition " +
+                                    "is recommended, or press \"Auto-select best drive\".";
+            _destinationNote.ForeColor = _theme.Warn;
+            return;
+        }
+        if (_settings.BackupDestinationIsAuto &&
+            _destinationNote.Text.Contains("Auto-selected", StringComparison.Ordinal))
+            return;   // keep the detailed auto-select message
+        var root = DriveSelector.RootOfPath(folder) ?? folder;
+        long free = PackageIO.FreeSpaceBytes(folder);
+        bool sameDrive = DriveSelector.IsSameDrive(folder, UserDataPath);
+        _destinationNote.Text = sameDrive
+            ? $"⚠ Destination is on {DriveSelector.DisplayRoot(root)} — the same drive as Windows/Chrome " +
+              $"({FormatHelpers.Bytes(free)} free). A Windows reinstall or drive failure can take the " +
+              "backup with it. External drive / other partition recommended."
+            : $"Destination drive {DriveSelector.DisplayRoot(root)} — {FormatHelpers.Bytes(free)} free. " +
+              "Not the Windows/Chrome drive ✓";
+        _destinationNote.ForeColor = sameDrive ? _theme.Warn : _theme.Muted;
+    }
+
     private void OnBackupPageShown()
     {
+        MaybeAutoSelectDestination();
         var selected = SelectedProfileDirs();
         var size = _detection?.Profiles
             .Where(p => _selectedProfiles.Contains(p.DirectoryName)).Sum(p => p.SizeBytes) ?? 0;
@@ -204,7 +362,8 @@ public sealed partial class MainForm
         }
         var health = HealthChecker.CheckBeforeBackup(
             _detection, SelectedProfileDirs(), _backupFolder.Text,
-            _backupEncrypt.Checked, _settings.TempFolder, _backupIncludeCache.Checked);
+            _backupEncrypt.Checked, _settings.TempFolder, _backupIncludeCache.Checked,
+            SelectedBackupMode);
         var lines = health.Items.Select(i => i.Level switch
         {
             HealthLevel.Ok => "✓  " + i.Text,
@@ -278,7 +437,8 @@ public sealed partial class MainForm
         if (health == null || !health.CanProceed)
         {
             MessageBox.Show(this, "Pre-backup health check found problems (see the log box). " +
-                "Fix the ✗ items first — for example close Chrome completely.",
+                "Fix the ✗ items first — for example close Chrome for Closed-Chrome mode, " +
+                "or switch to Live backup.",
                 "Health check", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
@@ -291,8 +451,11 @@ public sealed partial class MainForm
             $"Encryption: {(password != null ? "AES-256 ON" : "OFF")}\n" +
             $"Cache folders: {(_backupIncludeCache.Checked ? "included" : "excluded (regenerable)")}\n" +
             $"Registry keys: {(_backupRegistry.Checked ? "included (optional module)" : "not included")}\n" +
-            $"Local State: always included (mandatory)\n\n" +
-            "Chrome must stay closed during the backup. Start now?";
+            $"Local State: always included (mandatory)\n" +
+            $"Mode: {(SelectedBackupMode == BackupMode.Live
+                ? "LIVE — Chrome can stay open (snapshot; one admin/UAC prompt)"
+                : "Closed-Chrome — Chrome must stay closed during the backup")}\n\n" +
+            "Start now?";
         if (MessageBox.Show(this, summary, "Confirm backup",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
@@ -326,22 +489,8 @@ public sealed partial class MainForm
                     (string.IsNullOrEmpty(p.CurrentProfile) ? "" : $"  •  {p.CurrentProfile}");
             });
 
-            var report = await BackupEngine.CreateBackupAsync(new BackupOptions
-            {
-                UserDataPath = UserDataPath,
-                SelectedDirectories = selected,
-                DestinationFile = destination,
-                Password = password,
-                IncludeCache = _backupIncludeCache.Checked,
-                Compression = (CompressionChoice)_backupCompression.SelectedIndex,
-                VerifyAfter = (VerifyMode)_backupVerify.SelectedIndex,
-                TempFolder = string.IsNullOrWhiteSpace(_settings.TempFolder) ? null : _settings.TempFolder,
-                LogFilePath = NewLogPath("backup"),
-                RegistryFiles = registryFiles,
-                SourceChromeVersion = ChromeLocator.ChromeVersion(),
-                ProfileMetadata = _detection.Profiles.ToDictionary(
-                    p => p.DirectoryName, StringComparer.OrdinalIgnoreCase),
-            }, progress, _backupCts.Token);
+            var report = await RunBackupRoutedAsync(selected, destination, password,
+                registryFiles, progress);
 
             _backupLog.Text = report.LogText;
             _backupProgress.Value = report.Success ? 1000 : 0;
@@ -374,6 +523,7 @@ public sealed partial class MainForm
                 MessageBox.Show(this,
                     $"Backup complete ✓\n\n{report.ProfileCount} profile(s), {report.FileCount} files\n" +
                     $"Package: {destination}\nSize: {FormatHelpers.Bytes(report.PackageSizeBytes)}\n" +
+                    $"Mode: {report.BackupMode}\n" +
                     $"{report.VerifyDetail}\n\nKeep this package (and its password) somewhere safe, " +
                     "for example an external SSD.",
                     "Backup complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -406,5 +556,145 @@ public sealed partial class MainForm
             _backupCancel.Enabled = false;
             SetBusy(false);
         }
+    }
+
+    // ---------- Live / closed backup routing ----------
+
+    private BackupOptions MakeBackupOptions(List<string> selected, string destination,
+        string? password, List<RegistryFileToInclude> registryFiles,
+        BackupMode mode, bool useSnapshot, bool allowSharedCopyFallback) => new()
+    {
+        UserDataPath = UserDataPath,
+        SelectedDirectories = selected,
+        DestinationFile = destination,
+        Password = password,
+        IncludeCache = _backupIncludeCache.Checked,
+        Compression = (CompressionChoice)_backupCompression.SelectedIndex,
+        VerifyAfter = (VerifyMode)_backupVerify.SelectedIndex,
+        TempFolder = string.IsNullOrWhiteSpace(_settings.TempFolder) ? null : _settings.TempFolder,
+        LogFilePath = NewLogPath("backup"),
+        RegistryFiles = registryFiles,
+        SourceChromeVersion = ChromeLocator.ChromeVersion(),
+        ProfileMetadata = _detection!.Profiles.ToDictionary(
+            p => p.DirectoryName, StringComparer.OrdinalIgnoreCase),
+        Mode = mode,
+        SnapshotProvider = useSnapshot ? new VssSnapshotProvider() : null,
+        AllowSharedCopyFallback = allowSharedCopyFallback,
+    };
+
+    private bool ConfirmSharedCopyFallback(string reason) =>
+        MessageBox.Show(this,
+            reason + "\n\nFallback: shared-read copy while Chrome stays open, WITHOUT a snapshot.\n\n" +
+            "• Very recent history/tabs may be missing.\n" +
+            "• A database (History, Cookies, sessions) could be copied mid-write and be inconsistent.\n" +
+            "• Unreadable files will be listed as errors and the package marked incomplete — never silently skipped.\n\n" +
+            "This is still much better than no backup, but a snapshot or closed-Chrome backup is cleaner. " +
+            "Continue with shared-read fallback?",
+            "Live backup fallback — confirm", MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning) == DialogResult.Yes;
+
+    private static BackupReport CancelledReport(string destination, string log) => new()
+    {
+        Cancelled = true, Success = false, PackagePath = destination, LogText = log,
+    };
+
+    private async Task<BackupReport> RunBackupRoutedAsync(List<string> selected, string destination,
+        string? password, List<RegistryFileToInclude> registryFiles,
+        IProgress<OperationProgress> progress)
+    {
+        var mode = SelectedBackupMode;
+        if (mode == BackupMode.ClosedChrome)
+            return await BackupEngine.CreateBackupAsync(
+                MakeBackupOptions(selected, destination, password, registryFiles,
+                    mode, useSnapshot: false, allowSharedCopyFallback: false),
+                progress, _backupCts!.Token);
+
+        // Live mode, already elevated: snapshot in-process.
+        if (Elevation.IsElevated())
+        {
+            var report = await BackupEngine.CreateBackupAsync(
+                MakeBackupOptions(selected, destination, password, registryFiles,
+                    mode, useSnapshot: true, allowSharedCopyFallback: false),
+                progress, _backupCts!.Token);
+            if (!report.Success && !report.Cancelled &&
+                report.Errors.Any(e => e.Contains("snapshot could not", StringComparison.OrdinalIgnoreCase)) &&
+                ConfirmSharedCopyFallback("The Volume Shadow Copy snapshot could not be created."))
+                return await BackupEngine.CreateBackupAsync(
+                    MakeBackupOptions(selected, destination, password, registryFiles,
+                        mode, useSnapshot: false, allowSharedCopyFallback: true),
+                    progress, _backupCts.Token);
+            return report;
+        }
+
+        // Live mode, not elevated: one UAC prompt for the snapshot helper,
+        // or explicit shared-read fallback, or cancel.
+        var choice = MessageBox.Show(this,
+            "Live backup takes a Windows Volume Shadow Copy snapshot so Chrome can stay open " +
+            "with consistent files. Creating a snapshot needs administrator rights, so Windows " +
+            "will show ONE admin (UAC) prompt and this app will run the backup in an elevated " +
+            "helper. Your backup password is passed privately to the helper, never stored.\n\n" +
+            "Yes — approve the admin prompt and take a snapshot (recommended)\n" +
+            "No — skip admin; use shared-read fallback copy (less consistent)\n" +
+            "Cancel — do not back up now",
+            "Live backup — admin prompt needed", MessageBoxButtons.YesNoCancel,
+            MessageBoxIcon.Information);
+        if (choice == DialogResult.Cancel)
+            return CancelledReport(destination, "Live backup cancelled before starting. Chrome untouched.");
+        if (choice == DialogResult.No)
+        {
+            if (!ConfirmSharedCopyFallback("You chose not to use the admin snapshot."))
+                return CancelledReport(destination, "Live backup cancelled. Chrome untouched.");
+            return await BackupEngine.CreateBackupAsync(
+                MakeBackupOptions(selected, destination, password, registryFiles,
+                    mode, useSnapshot: false, allowSharedCopyFallback: true),
+                progress, _backupCts!.Token);
+        }
+
+        var job = new ElevatedBackupJob
+        {
+            UserDataPath = UserDataPath,
+            SelectedDirectories = selected,
+            DestinationFile = destination,
+            IncludeCache = _backupIncludeCache.Checked,
+            Compression = _backupCompression.SelectedIndex,
+            VerifyAfter = _backupVerify.SelectedIndex,
+            TempFolder = string.IsNullOrWhiteSpace(_settings.TempFolder) ? null : _settings.TempFolder,
+            LogFilePath = NewLogPath("backup"),
+            RegistryFiles = registryFiles.Select(r => new JobRegistryFile
+            {
+                KeyPath = r.KeyPath, FilePath = r.FilePath, IsPolicyKey = r.IsPolicyKey,
+            }).ToList(),
+            ProfileMetadata = _detection!.Profiles.Select(p => new JobProfileMeta
+            {
+                DirectoryName = p.DirectoryName, DisplayName = p.DisplayName,
+                UserName = p.UserName, AvatarIcon = p.AvatarIcon,
+            }).ToList(),
+            SourceChromeVersion = ChromeLocator.ChromeVersion(),
+        };
+        _backupStatus.Text = "Waiting for admin (UAC) approval… snapshot backup will start after approval.";
+        var outcome = await ElevatedBackup.RunClientAsync(job, password, progress, _backupCts!.Token);
+        if (outcome.Report != null)
+        {
+            var report = outcome.Report;
+            if (!report.Success && !report.Cancelled &&
+                report.Errors.Any(e => e.Contains("snapshot could not", StringComparison.OrdinalIgnoreCase)) &&
+                ConfirmSharedCopyFallback("The Volume Shadow Copy snapshot could not be created."))
+                return await BackupEngine.CreateBackupAsync(
+                    MakeBackupOptions(selected, destination, password, registryFiles,
+                        mode, useSnapshot: false, allowSharedCopyFallback: true),
+                    progress, _backupCts.Token);
+            return report;
+        }
+
+        // UAC declined / helper failed: graceful fallback offer, never a dead end.
+        if (ConfirmSharedCopyFallback(outcome.UacDeclined
+                ? "The admin (UAC) prompt was declined, so no snapshot was taken."
+                : "The elevated snapshot helper failed: " + outcome.Error))
+            return await BackupEngine.CreateBackupAsync(
+                MakeBackupOptions(selected, destination, password, registryFiles,
+                    mode, useSnapshot: false, allowSharedCopyFallback: true),
+                progress, _backupCts.Token);
+        return CancelledReport(destination,
+            (outcome.Error ?? "Elevated backup did not run.") + " No backup was made; Chrome untouched.");
     }
 }

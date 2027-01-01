@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Management;
+using System.Security.Principal;
 using ChromeProfileBackup.Core;
 
 namespace ChromeProfileBackup.App;
@@ -26,6 +28,171 @@ public static class ChromeLocator
         if (exe == null) return null;
         try { return FileVersionInfo.GetVersionInfo(exe).FileVersion; }
         catch { return null; }
+    }
+}
+
+/// <summary>Enumerates real Windows drives/partitions for auto destination selection.
+/// Decision logic lives in Core (DriveSelector) so it is unit-tested; this only reads DriveInfo.</summary>
+public static class DriveEnumerator
+{
+    public static List<DriveCandidate> Enumerate(string userDataPath)
+    {
+        string? systemRoot = DriveSelector.RootOfPath(
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+        string? userDataRoot = DriveSelector.RootOfPath(userDataPath);
+        var result = new List<DriveCandidate>();
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            bool ready;
+            long free = 0, total = 0;
+            string label = "";
+            try
+            {
+                ready = drive.IsReady;
+                if (ready)
+                {
+                    free = drive.AvailableFreeSpace;
+                    total = drive.TotalSize;
+                    label = drive.VolumeLabel ?? "";
+                }
+            }
+            catch { ready = false; }   // a flaky card reader must not break the page
+            result.Add(new DriveCandidate
+            {
+                Root = drive.RootDirectory.FullName,
+                Type = drive.DriveType,
+                IsReady = ready,
+                FreeBytes = free,
+                TotalBytes = total,
+                IsSystemDrive = systemRoot != null &&
+                                DriveSelector.SameRoot(drive.RootDirectory.FullName, systemRoot),
+                ContainsUserData = userDataRoot != null &&
+                                   DriveSelector.SameRoot(drive.RootDirectory.FullName, userDataRoot),
+                VolumeLabel = label,
+            });
+        }
+        return result;
+    }
+}
+
+/// <summary>Admin/elevation check. The app normally runs asInvoker; only the live-backup
+/// snapshot helper is elevated (one UAC prompt), because VSS requires admin.</summary>
+public static class Elevation
+{
+    public static bool IsElevated()
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch { return false; }
+    }
+}
+
+/// <summary>
+/// Live backup snapshot via Windows Volume Shadow Copy (WMI Win32_ShadowCopy).
+/// Creates a point-in-time snapshot of the volume holding Chrome User Data and
+/// exposes the User Data folder inside it, so locked SQLite/Preferences files are
+/// copied consistently while Chrome keeps running. Requires elevation.
+/// The snapshot is always deleted on Dispose (engine finally-block, incl. cancel).
+/// </summary>
+public sealed class VssSnapshotProvider : ISnapshotProvider
+{
+    public Task<SnapshotAttempt> TryCreateAsync(string userDataPath, CancellationToken ct = default) =>
+        Task.Run(() => Create(userDataPath, ct), ct);
+
+    private static SnapshotAttempt Create(string userDataPath, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var root = DriveSelector.RootOfPath(userDataPath);
+        if (root == null)
+            return SnapshotAttempt.Fail($"could not determine the drive of {userDataPath}");
+        if (!Elevation.IsElevated())
+            return SnapshotAttempt.Fail("Volume Shadow Copy needs administrator rights (UAC prompt was not approved)");
+
+        ManagementObject? shadow = null;
+        try
+        {
+            using var shadowClass = new ManagementClass("Win32_ShadowCopy");
+            using var inParams = shadowClass.GetMethodParameters("Create");
+            inParams["Volume"] = root;
+            inParams["Context"] = "ClientAccessible";
+            using var outParams = shadowClass.InvokeMethod("Create", inParams, null);
+            uint returnValue = Convert.ToUInt32(outParams["ReturnValue"]);
+            if (returnValue != 0)
+                return SnapshotAttempt.Fail(
+                    $"Win32_ShadowCopy.Create failed for {root}: {Describe(returnValue)} (code {returnValue})");
+            string shadowId = Convert.ToString(outParams["ShadowID"]) ?? "";
+
+            using var searcher = new ManagementObjectSearcher(
+                $"SELECT * FROM Win32_ShadowCopy WHERE ID='{shadowId}'");
+            foreach (ManagementObject obj in searcher.Get())
+            {
+                shadow = obj;
+                break;
+            }
+            if (shadow == null)
+                return SnapshotAttempt.Fail("snapshot was created but could not be found afterwards");
+
+            string deviceObject = Convert.ToString(shadow["DeviceObject"]) ?? "";
+            string relative = userDataPath[root.Length..].TrimStart('\\', '/');
+            string snapshotUserData = deviceObject.TrimEnd('\\') + "\\" + relative;
+            if (!Directory.Exists(snapshotUserData))
+            {
+                try { shadow.Delete(); } catch { }
+                shadow.Dispose();
+                return SnapshotAttempt.Fail(
+                    $"snapshot created but User Data not readable inside it ({snapshotUserData})");
+            }
+            return SnapshotAttempt.Ok(new VssSnapshot(shadow, snapshotUserData,
+                $"Volume Shadow Copy of {root}, id {shadowId}"));
+        }
+        catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException
+                                       or System.Runtime.InteropServices.COMException)
+        {
+            try { shadow?.Delete(); } catch { }
+            shadow?.Dispose();
+            return SnapshotAttempt.Fail("Volume Shadow Copy error: " + ex.Message);
+        }
+    }
+
+    private static string Describe(uint code) => code switch
+    {
+        1 => "access denied",
+        2 => "invalid argument",
+        3 => "volume not found",
+        4 => "volume not supported for shadow copies",
+        5 => "unsupported shadow copy context",
+        6 => "insufficient storage for the snapshot",
+        7 => "volume is in use",
+        8 => "maximum number of shadow copies reached",
+        9 => "another shadow copy operation is already in progress",
+        10 => "shadow copy provider vetoed the operation",
+        11 => "shadow copy provider not registered",
+        12 => "shadow copy provider failure",
+        _ => "unknown error",
+    };
+
+    private sealed class VssSnapshot : IBackupSnapshot
+    {
+        private ManagementObject? _shadow;
+        public string SnapshotUserDataPath { get; }
+        public string Description { get; }
+
+        public VssSnapshot(ManagementObject shadow, string snapshotUserDataPath, string description)
+        {
+            _shadow = shadow;
+            SnapshotUserDataPath = snapshotUserDataPath;
+            Description = description;
+        }
+
+        public void Dispose()
+        {
+            try { _shadow?.Delete(); } catch { /* best effort; engine logs failures */ }
+            _shadow?.Dispose();
+            _shadow = null;
+        }
     }
 }
 

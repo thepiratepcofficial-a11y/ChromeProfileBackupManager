@@ -12,7 +12,7 @@ public sealed partial class MainForm
     private TextBox _setBackupFolder = null!, _setRestorePath = null!, _setCustomUserData = null!,
                     _setTempFolder = null!, _setLogFolder = null!;
     private CheckBox _setEncryption = null!, _setCache = null!, _setRegistry = null!,
-                     _setAutoNaming = null!, _setDarkTheme = null!;
+                     _setAutoNaming = null!, _setDarkTheme = null!, _setAutoDrive = null!;
     private ComboBox _setCompression = null!, _setVerify = null!;
 
     // ---------------- Backup History ----------------
@@ -182,6 +182,7 @@ public sealed partial class MainForm
                 $"Created: {m.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm} by app v{m.AppVersion}\n" +
                 $"Source: {m.SourceUserDataPath} ({m.SourceMachineName})\n" +
                 $"Encrypted: {(handle.IsEncrypted ? "AES-256" : "NO")}  •  Complete: {m.Complete}  •  " +
+                $"Mode: {m.BackupMode}  •  " +
                 $"Cache included: {m.IncludeCache}\n" +
                 $"Registry keys: {m.Registry.Count}\n\nProfiles ({m.Profiles.Count}):\n" +
                 string.Join("\n", m.Profiles.Take(60).Select(p =>
@@ -277,6 +278,9 @@ public sealed partial class MainForm
         Caption("Log folder (leave empty for app data logs)");
         _setLogFolder = FolderRow(_settings.LogFolder, "Folder for backup/restore log files");
 
+        _setAutoDrive = CheckRow(
+            "Auto-select backup drive: external drive first, then other partition (never overrides a folder you chose)",
+            _settings.AutoSelectBackupDrive);
         _setEncryption = CheckRow("Encryption ON by default for new backups (recommended)", _settings.EncryptionDefaultOn);
         _setCache = CheckRow("Include cache folders by default (regenerable, adds many GB)", _settings.IncludeCacheDefault);
         _setRegistry = CheckRow("Registry backup ticked by default (optional module — OFF recommended)", _settings.RegistryBackupDefault);
@@ -315,12 +319,24 @@ public sealed partial class MainForm
     private void SyncSettingsPage()
     {
         if (_setDarkTheme != null) _setDarkTheme.Checked = _settings.DarkTheme;
+        if (_setAutoDrive != null) _setAutoDrive.Checked = _settings.AutoSelectBackupDrive;
+        if (_setBackupFolder != null && !string.IsNullOrWhiteSpace(_settings.DefaultBackupFolder))
+            _setBackupFolder.Text = _settings.DefaultBackupFolder;
     }
 
     private async Task SaveSettingsAsync()
     {
         var oldCustomPath = _settings.CustomUserDataPath;
+        var oldBackupFolder = _settings.DefaultBackupFolder;
         _settings.DefaultBackupFolder = _setBackupFolder.Text.Trim();
+        _settings.AutoSelectBackupDrive = _setAutoDrive.Checked;
+        if (!_settings.DefaultBackupFolder.Equals(oldBackupFolder, StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(_settings.DefaultBackupFolder))
+        {
+            // Folder typed/browsed here is the user's own choice: auto-select hands off.
+            _settings.BackupDestinationUserChosen = true;
+            _settings.BackupDestinationIsAuto = false;
+        }
         _settings.DefaultRestoreUserDataPath = _setRestorePath.Text.Trim();
         _settings.CustomUserDataPath = _setCustomUserData.Text.Trim();
         _settings.TempFolder = _setTempFolder.Text.Trim();
@@ -341,7 +357,12 @@ public sealed partial class MainForm
 
         // Apply defaults to the working pages.
         if (!string.IsNullOrWhiteSpace(_settings.DefaultBackupFolder))
+        {
+            _settingDestination = true;
             _backupFolder.Text = _settings.DefaultBackupFolder;
+            _settingDestination = false;
+        }
+        MaybeAutoSelectDestination();   // no-op when the user chose the folder themselves
         if (!string.IsNullOrWhiteSpace(_settings.DefaultRestoreUserDataPath))
             _restoreDestination.Text = _settings.DefaultRestoreUserDataPath;
         _backupEncrypt.Checked = _settings.EncryptionDefaultOn;
@@ -383,7 +404,9 @@ public sealed partial class MainForm
             "reinstalling Windows they may not decrypt — sign in to each account again manually. " +
             "History, bookmarks, extensions and settings are preserved as files.\n" +
             "• If you encrypt a backup and forget the password, nobody can open it — including this app.\n" +
-            "• Close Chrome before backup and restore; this app never closes Chrome for you.\n\n" +
+            "• Live backup lets Chrome stay open (Volume Shadow Copy snapshot, one admin/UAC prompt; " +
+            "shared-read fallback only with your confirmation). Restore needs Chrome closed, because " +
+            "Chrome would overwrite restored data when it exits. This app never closes Chrome for you.\n\n" +
             "Privacy\n" +
             "Everything runs locally on this PC. No profile data is uploaded, transmitted or sent to any " +
             "server. The backup password is never stored.\n\n" +

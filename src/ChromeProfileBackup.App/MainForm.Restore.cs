@@ -294,8 +294,9 @@ public sealed partial class MainForm
         if (ProfileDetector.IsChromeRunning())
         {
             MessageBox.Show(this,
-                "Google Chrome is running. Close all Chrome windows first, then restore.\n" +
-                "(This app never closes Chrome for you.)",
+                "Google Chrome is running. Restore needs Chrome closed: Chrome locks profile files " +
+                "and would overwrite restored data with its in-memory state when it exits.\n\n" +
+                "Close all Chrome windows first, then restore. (This app never closes Chrome for you.)",
                 "Close Chrome first", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
