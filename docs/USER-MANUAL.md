@@ -1,0 +1,123 @@
+# User manual — Chrome Profile Backup & Restore Manager v0.1.0
+
+## The one job this app is built for
+
+You have 10, 50, 100+ Chrome profiles. Before reinstalling Windows you back
+them all up in **one operation** into one `.cpb` package (external SSD).
+After reinstalling Windows + Chrome + this app, you restore the package and
+**all profiles appear in Chrome's profile picker with their original names**.
+You then open each profile and sign in to its Gmail account again.
+
+> Saved passwords / cookies / Gmail sessions are protected by Windows (DPAPI)
+> and may not work on a new Windows. History, bookmarks, extensions and
+> settings are preserved. This is a Windows limit, not an app bug.
+
+## Dashboard
+
+Shows Chrome install status/version, detected profile count, total profile
+size, last backup date and known packages. **Refresh detection** re-scans.
+
+## Detected Profiles
+
+Every profile found in Chrome's User Data folder: avatar (Google profile
+picture when present, otherwise a coloured initial), name, directory
+(`Default`, `Profile 1`, …), account e-mail, size, last modified, health.
+
+- All profiles are ticked by default.
+- Search by name/e-mail/folder; sort by profile order, name or size.
+- **Select All / Deselect All / Refresh**.
+- Health: `OK`, `Incomplete` (e.g. missing Preferences/Bookmarks/History —
+  hover for details), `Missing folder`, `Not accessible`. Incomplete profiles
+  are still backed up exactly as they are; the health check warns you.
+
+## Create Backup
+
+1. **Close Chrome completely.** The app refuses to back up while Chrome is
+   running and never closes it for you (no unsaved data is lost).
+2. Choose destination folder (external SSD/USB recommended) and file name
+   (auto-named `Chrome_Backup_YYYY_MM_DD.cpb` by default).
+3. **Encryption ON (recommended):** set a password (min 8 characters) and
+   confirm it. The password is never stored; forgetting it means the backup
+   can never be opened. Turning encryption off shows a warning — the package
+   would contain cookies/history/password files readable by anyone.
+4. **Include cache** is off by default: cache folders are regenerable and can
+   be many GB. Tick only if you really want them.
+5. **Registry keys** tick is **off by default and optional**. Profiles do not
+   live in the registry; `Local State` + profile folders are always backed
+   up. Only tick registry backup if you specifically want Chrome's registry
+   settings carried over (they can be incompatible on a fresh Windows).
+6. Compression and verify-after-backup levels (Optimal + Quick recommended;
+   Full verifies every file checksum).
+7. **Run Pre-Backup Health Check** — accessible profiles, incomplete list,
+   disk space (destination + temp for encryption), Chrome-closed check.
+8. **Start Backup** → confirm the summary. Progress shows current profile,
+   files/bytes, percentage and ETA. **Cancel** is safe: the partial package
+   is removed and Chrome data is untouched.
+9. Files that cannot be read are listed in the log and the package is marked
+   **incomplete** — nothing is silently skipped. A detailed log file is saved
+   (Settings → log folder).
+
+## Restore Backup
+
+1. Install Chrome, open it once, **close it completely**.
+2. Choose the `.cpb` package, enter its password if encrypted, click
+   **Open / Inspect**. The package's profiles are listed with names,
+   accounts and sizes; invalid/corrupt packages and wrong passwords give a
+   clear error and change nothing.
+3. Tick profiles (all ticked by default) and check the destination
+   (default: `%LOCALAPPDATA%\Google\Chrome\User Data`).
+4. Options:
+   - **Safety backup (recommended, on):** copies the existing `Local State`
+     and any profile folders that would be overwritten into a timestamped
+     `ChromeProfileSafetyBackup_...` folder first. It contains sensitive
+     data — keep it private or delete it after a good restore.
+   - **Same Windows user / keep encryption key:** tick when restoring on the
+     same Windows user. **Untick on a fresh Windows** so Chrome creates a
+     fresh encryption key for new passwords.
+   - **Verify every restored file checksum:** slower, safest.
+   - **Registry restore (optional):** only if the package contains registry
+     keys. Separate confirmation; existing keys are safety-exported first;
+     policy keys are skipped unless separately ticked (managed settings
+     warning); HKLM keys need "Run as administrator". Registry failure never
+     fails the profile restore.
+5. If profile folders already exist at the destination you must choose:
+   **overwrite** them, **skip** them, or cancel. Nothing is overwritten
+   silently.
+6. **Start Restore.** Progress + a full restore report/log are shown,
+   including exactly what was done to `Local State`.
+7. Open Chrome → profile icon (top-right) → your profiles should be listed
+   with original names/avatars. Sign in to each Gmail account manually.
+
+## Backup History
+
+Packages this app created or opened on this PC: file, date, profiles, size,
+encrypted?, verified?, location.
+**Open Location / Verify Backup** (full checksum) **/ View Contents /
+Restore Backup / Delete Backup** (deletes only the package file, after
+confirmation — Chrome profiles are never touched).
+
+## Settings
+
+Default backup folder, default restore destination, custom Chrome User Data
+path (portable Chrome / another Windows user; empty = auto-detect), temp
+folder (encryption staging), log folder, encryption/cache/registry defaults,
+auto naming, compression, verify level, dark/light theme.
+The backup password is **never** a setting and is never stored.
+
+## Troubleshooting
+
+| Message | Meaning / fix |
+|---|---|
+| "Google Chrome is running" | Close every Chrome window (check the system tray too), then retry. |
+| "Chrome User Data folder not found" | Install Chrome and open it once, or set a custom path in Settings. |
+| "Local State file is missing/corrupted" | Chrome's registration file is damaged; backup is blocked because profiles could not be registered on restore. Open Chrome once to let it repair, or restore from an older package. |
+| "Wrong password" | The package password does not match. There is no recovery — check caps lock / keyboard layout. |
+| "Not enough disk space" | Free space or choose a bigger destination (external SSD). Encrypted backups also need temp staging space. |
+| Backup marked **incomplete** | Some files could not be read (listed in the log). Usually Chrome was running or a file is damaged. Close Chrome and back up again. |
+| Restored profiles don't show in Chrome | Make sure Chrome was fully closed during restore and you restored into the correct User Data folder. Check the restore report's Local State line. |
+| Passwords/Gmail sessions don't work after restore | Expected after a Windows reinstall (DPAPI). Sign in again manually; bookmarks/history/extensions should be present. |
+
+## Privacy
+
+Local only. No uploads, no cloud, no telemetry in this app. Backup packages
+contain sensitive profile data — encrypt them and store them safely.

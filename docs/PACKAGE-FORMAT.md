@@ -1,0 +1,108 @@
+# `.cpb` backup package format (format version 1)
+
+A `.cpb` file is either a plain Zip64 archive, or that same archive wrapped in
+the AES-256 encryption format below. Everything is streamed in 1 MiB buffers,
+so multi-gigabyte packages (50 GB+) do not need to fit in RAM.
+
+## Plain package (zip entries)
+
+| Entry | Contents |
+|---|---|
+| `manifest.json` | Package manifest (see below). Written last. |
+| `Local State` | **Mandatory.** Full original Chrome `Local State` file. Contains `profile.info_cache` registrations (directory → name / user_name / avatar) used to make restored profiles appear in Chrome's profile picker. |
+| `profiles/<DirectoryName>/...` | Each selected profile folder, original directory name (`Default`, `Profile 1`, …) and internal structure preserved exactly. Cache folders (`Cache`, `Code Cache`, `GPUCache`, `DawnCache`, `CacheStorage`, …) are excluded unless the user ticked "Include cache". Lock files (`SingletonLock` etc.) are never included. |
+| `userdata/Last Version`, `userdata/First Run` | Optional top-level helper files when present in the source. Restored only if the destination does not already have them. |
+| `registry/<name>.reg` | Only when the optional registry backup was ticked. Standard `reg.exe export` files. |
+
+Entry timestamps preserve the source files' last-write times (UTC).
+
+## `manifest.json`
+
+```jsonc
+{
+  "formatVersion": 1,
+  "appName": "Chrome Profile Backup & Restore Manager",
+  "appVersion": "0.1.0",
+  "createdUtc": "2027-01-01T05:00:00Z",
+  "sourceUserDataPath": "C:\\Users\\...\\AppData\\Local\\Google\\Chrome\\User Data",
+  "sourceMachineName": "DESKTOP-...",
+  "encrypted": true,
+  "includeCache": false,
+  "complete": true,            // false if any file could not be read (see "errors")
+  "profiles": [
+    { "directoryName": "Profile 42", "displayName": "Person 42",
+      "userName": "person42@example.com", "avatarIcon": "chrome://theme/...",
+      "sizeBytes": 123456789, "fileCount": 4321 }
+  ],
+  "files": [
+    { "entryPath": "profiles/Profile 42/Bookmarks", "size": 1234,
+      "sha256": "<hex of uncompressed content>", "profileDirectory": "Profile 42" }
+    // ... every file, including "Local State" (profileDirectory: null)
+  ],
+  "registry": [
+    { "keyPath": "HKEY_CURRENT_USER\\Software\\Google\\Chrome",
+      "entryPath": "registry/HKCU-Software-Google-Chrome.reg", "isPolicyKey": false }
+  ],
+  "errors": []
+}
+```
+
+Verification = every manifest file exists in the archive with the recorded
+size; Full mode additionally checks every SHA-256. Quick mode checks
+`Local State`, the first file of each profile, and every 50th file.
+
+## Encrypted package
+
+Binary wrapper around the zip above. All integers little-endian.
+
+```
+magic        8 bytes   "CPBENC01"
+salt        16 bytes   random per package
+iterations   int32     PBKDF2-HMAC-SHA256 iterations (600,000 in v0.1.0)
+chunkSize    int32     plaintext bytes per chunk (1 MiB)
+repeated chunks until EOF:
+  nonce      12 bytes  random per chunk (AES-GCM)
+  cipherLen  int32
+  tag        16 bytes  AES-GCM authentication tag
+  ciphertext cipherLen bytes
+```
+
+Key = PBKDF2-HMAC-SHA256(password, salt, iterations, 32 bytes) → AES-256-GCM.
+A wrong password fails authentication on the first chunk and is reported as a
+clean "wrong password" error. The password is never stored in the package or
+anywhere else.
+
+During backup, the zip is staged in the temp folder, encrypted to
+`<name>.cpb.partial`, then moved into place; temp/partial files are deleted
+on success, failure and cancellation. During restore/verify, an encrypted
+package is decrypted to a temp zip that is deleted when the operation ends.
+
+## Restore / Local State merge rules
+
+1. Profile folders are extracted to their original directory names.
+   Zip entries that would escape the destination folder are rejected.
+2. Existing destination profile folders are only overwritten with an explicit
+   per-profile decision; a safety backup is created first by default.
+3. `Local State` registration:
+   - **Destination has a `Local State`** → only the `profile.info_cache`
+     entries of restored profiles are copied in (same directory = replaced,
+     never duplicated). Everything else at the destination — including
+     `os_crypt` and other profiles' registrations — is preserved.
+     `profile.last_used` / `profiles_order` are repaired to reference only
+     existing profiles.
+   - **No destination `Local State`** (fresh Windows) → the backed-up file is
+     restored with `info_cache` pruned to the restored profiles. The user
+     chooses whether the backed-up `os_crypt.encrypted_key` is kept (same
+     Windows user) or removed so Chrome creates a fresh key (fresh Windows).
+   - **Destination `Local State` is unreadable** → it is kept beside the new
+     one as `Local State.unreadable-<timestamp>`, never silently destroyed.
+4. Registry `.reg` entries are only extracted; importing is a separate,
+   explicitly confirmed step (safety export first, policy keys skipped unless
+   separately ticked, HKLM may need administrator).
+
+## DPAPI note
+
+Profile files are preserved byte-for-byte, but Chrome encrypts saved
+passwords/cookies with Windows DPAPI (`os_crypt`). On a different Windows
+installation those secrets may not decrypt. The format makes no attempt to
+bypass OS protection; manual re-login is the expected path.
