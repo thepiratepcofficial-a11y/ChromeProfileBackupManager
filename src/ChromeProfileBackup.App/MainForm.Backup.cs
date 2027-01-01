@@ -425,12 +425,16 @@ public sealed partial class MainForm
             if (confirmPlain != DialogResult.Yes) return;
         }
 
+        // Never overwrite an existing backup: auto-suffix with the time and say so.
         if (File.Exists(destination))
         {
-            var overwrite = MessageBox.Show(this,
-                $"This file already exists:\n{destination}\n\nReplace it with the new backup?",
-                "Replace existing backup?", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (overwrite != DialogResult.Yes) return;
+            var resolved = BackupEngine.ResolveDestinationFile(destination);
+            MessageBox.Show(this,
+                $"A backup file already exists:\n{destination}\n\n" +
+                $"It will NOT be overwritten. This backup will be saved as:\n{resolved}",
+                "Existing backup kept", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            destination = resolved;
+            _backupFileName.Text = Path.GetFileName(destination);
         }
 
         var health = RunHealthCheck(showDialog: false);
@@ -495,13 +499,14 @@ public sealed partial class MainForm
             _backupLog.Text = report.LogText;
             _backupProgress.Value = report.Success ? 1000 : 0;
 
-            if (File.Exists(destination) && !report.Cancelled)
+            if (File.Exists(report.PackagePath) && !report.Cancelled)
             {
-                _lastBackupPackage = destination;
+                _lastBackupPackage = report.PackagePath;
                 _backupOpenFolder.Enabled = true;
                 _history.AddOrUpdate(new HistoryEntry
                 {
-                    PackagePath = destination,
+                    PackagePath = report.PackagePath,
+                    BackupId = report.BackupId,
                     CreatedUtc = DateTime.UtcNow,
                     ProfileCount = report.ProfileCount,
                     PackageSizeBytes = report.PackageSizeBytes,
@@ -522,7 +527,7 @@ public sealed partial class MainForm
                                      $"in {FormatHelpers.Duration(report.Duration)}. {report.VerifyDetail}";
                 MessageBox.Show(this,
                     $"Backup complete ✓\n\n{report.ProfileCount} profile(s), {report.FileCount} files\n" +
-                    $"Package: {destination}\nSize: {FormatHelpers.Bytes(report.PackageSizeBytes)}\n" +
+                    $"Package: {report.PackagePath}\nSize: {FormatHelpers.Bytes(report.PackageSizeBytes)}\n" +
                     $"Mode: {report.BackupMode}\n" +
                     $"{report.VerifyDetail}\n\nKeep this package (and its password) somewhere safe, " +
                     "for example an external SSD.",

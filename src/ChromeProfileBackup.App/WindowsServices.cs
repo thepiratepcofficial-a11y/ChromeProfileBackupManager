@@ -22,6 +22,22 @@ public static class ChromeLocator
         return candidates.FirstOrDefault(File.Exists);
     }
 
+    /// <summary>Opens Chrome directly in one profile (post-restore check button).
+    /// ArgumentList keeps "--profile-directory=Profile 2" correctly quoted.</summary>
+    public static bool OpenProfile(string profileDirectory)
+    {
+        var exe = FindChromeExe();
+        if (exe == null) return false;
+        try
+        {
+            var psi = new ProcessStartInfo(exe) { UseShellExecute = true };
+            psi.ArgumentList.Add("--profile-directory=" + profileDirectory);
+            Process.Start(psi);
+            return true;
+        }
+        catch { return false; }
+    }
+
     public static string? ChromeVersion()
     {
         var exe = FindChromeExe();
@@ -226,7 +242,7 @@ public static class RegistryService
 
     public static bool KeyExists(string keyPath)
     {
-        var (exit, _, _) = RunReg($"query \"{keyPath}\"");
+        var (exit, _, _) = RunReg("query", keyPath);
         return exit == 0;
     }
 
@@ -246,7 +262,7 @@ public static class RegistryService
                 continue;
             }
             var target = Path.Combine(folder, detected.Key.FileName);
-            var (exit, _, error) = RunReg($"export \"{detected.Key.KeyPath}\" \"{target}\" /y");
+            var (exit, _, error) = RunReg("export", detected.Key.KeyPath, target, "/y");
             if (exit == 0 && File.Exists(target))
             {
                 files.Add(new RegistryFileToInclude
@@ -301,14 +317,14 @@ public static class RegistryService
             {
                 var safetyFile = Path.Combine(safetyFolder,
                     "before-restore-" + Path.GetFileName(regFile));
-                var (sExit, _, sError) = RunReg($"export \"{entry.KeyPath}\" \"{safetyFile}\" /y");
+                var (sExit, _, sError) = RunReg("export", entry.KeyPath, safetyFile, "/y");
                 report.Add(sExit == 0
                     ? $"Safety export of existing key saved: {safetyFile}"
                     : $"WARNING: could not safety-export {entry.KeyPath} ({sError.Trim()}) — import skipped for safety.");
                 if (sExit != 0) continue;
             }
 
-            var (exit, _, error) = RunReg($"import \"{regFile}\"");
+            var (exit, _, error) = RunReg("import", regFile);
             if (exit == 0)
             {
                 report.Add($"Registry key restored: {entry.KeyPath}" +
@@ -326,17 +342,19 @@ public static class RegistryService
         return report;
     }
 
-    private static (int ExitCode, string StdOut, string StdErr) RunReg(string arguments)
+    private static (int ExitCode, string StdOut, string StdErr) RunReg(params string[] arguments)
     {
         try
         {
-            var psi = new ProcessStartInfo("reg.exe", arguments)
+            // ArgumentList: paths with spaces/Unicode (username "Isaac PC") stay intact.
+            var psi = new ProcessStartInfo("reg.exe")
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 CreateNoWindow = true,
             };
+            foreach (var arg in arguments) psi.ArgumentList.Add(arg);
             using var process = Process.Start(psi)!;
             var stdOut = process.StandardOutput.ReadToEnd();
             var stdErr = process.StandardError.ReadToEnd();

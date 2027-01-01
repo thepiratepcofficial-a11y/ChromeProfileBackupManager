@@ -11,7 +11,8 @@ public sealed partial class MainForm
     private CheckBox _restoreSafety = null!, _restoreKeepOsCrypt = null!,
                      _restoreRegistry = null!, _restorePolicies = null!, _restoreVerifyHashes = null!;
     private ProgressBar _restoreProgress = null!;
-    private Button _restoreStart = null!, _restoreCancel = null!, _restoreInspect = null!;
+    private Button _restoreStart = null!, _restoreCancel = null!, _restoreInspect = null!,
+                   _restoreUndo = null!;
     private CancellationTokenSource? _restoreCts;
     private BackupManifest? _restoreManifest;
     private string? _restoreInspectedPackage;
@@ -162,7 +163,11 @@ public sealed partial class MainForm
         _restoreCancel = _theme.MakeButton("Cancel", width: 130);
         _restoreCancel.Enabled = false;
         _restoreCancel.Click += (_, _) => _restoreCts?.Cancel();
-        buttons.Controls.AddRange(new Control[] { selectAll, selectNone, _restoreStart, _restoreCancel });
+        _restoreUndo = _theme.MakeButton("↩  Undo Last Restore", width: 190);
+        _restoreUndo.Click += (_, _) => UndoLastRestore();
+        buttons.Controls.AddRange(new Control[]
+            { selectAll, selectNone, _restoreStart, _restoreCancel, _restoreUndo });
+        UpdateUndoButton();
         bottom.Controls.Add(buttons);
         by += 50;
 
@@ -251,6 +256,7 @@ public sealed partial class MainForm
                 Verified = _history.Entries.FirstOrDefault(e =>
                     e.PackagePath.Equals(path, StringComparison.OrdinalIgnoreCase))?.Verified,
                 Complete = _restoreManifest.Complete,
+                BackupId = _restoreManifest.BackupId,
             });
             UpdateDashboard();
         }
@@ -293,10 +299,7 @@ public sealed partial class MainForm
         }
         if (ProfileDetector.IsChromeRunning())
         {
-            MessageBox.Show(this,
-                "Google Chrome is running. Restore needs Chrome closed: Chrome locks profile files " +
-                "and would overwrite restored data with its in-memory state when it exits.\n\n" +
-                "Close all Chrome windows first, then restore. (This app never closes Chrome for you.)",
+            MessageBox.Show(this, RestoreEngine.ChromeRunningMessage,
                 "Close Chrome first", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
@@ -309,6 +312,33 @@ public sealed partial class MainForm
                 "and it should pick them up. Continue?",
                 "Chrome not found", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (proceed != DialogResult.Yes) return;
+        }
+
+        // Duplicate warning: same account/name already on this PC (incl. restoring the
+        // same backup twice). Add anyway / Skip those / Cancel — never a silent duplicate.
+        var duplicates = RestoreEngine.FindDuplicates(_restoreManifest, selected, destination);
+        var lastRecord = LastRestoreStore.Load(LastRestoreRecordPath);
+        bool sameBackupAgain = !string.IsNullOrEmpty(_restoreManifest.BackupId) &&
+            lastRecord != null && !lastRecord.Undone &&
+            lastRecord.BackupId == _restoreManifest.BackupId &&
+            lastRecord.DestinationUserDataPath.Equals(destination, StringComparison.OrdinalIgnoreCase);
+        if (duplicates.Count > 0 || sameBackupAgain)
+        {
+            var dupChoice = AskDuplicateAction(duplicates, sameBackupAgain);
+            if (dupChoice == null) return;               // cancel restore
+            if (dupChoice == false)                      // skip duplicates
+            {
+                var dupDirs = duplicates.Select(d => d.DirectoryName)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                selected = selected.Where(d => !dupDirs.Contains(d)).ToList();
+                if (selected.Count == 0)
+                {
+                    MessageBox.Show(this,
+                        "All selected profiles already exist on this PC, so nothing was restored.",
+                        AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+            }
         }
 
         // Explicit conflict decision — never a silent overwrite. Default/recommended is
@@ -395,6 +425,7 @@ public sealed partial class MainForm
                 LogFilePath = NewLogPath("restore"),
                 RegistryExtractFolder = registryExtractFolder,
                 VerifyRestoredHashes = _restoreVerifyHashes.Checked,
+                LastRestoreRecordPath = LastRestoreRecordPath,
             }, progress, _restoreCts.Token);
 
             var logText = report.LogText;
@@ -423,21 +454,8 @@ public sealed partial class MainForm
             {
                 _restoreStatus.Text =
                     $"✓ Restored {report.RestoredProfiles.Count} profile(s) in {FormatHelpers.Duration(report.Duration)}.";
-                MessageBox.Show(this,
-                    $"Restore complete ✓\n\nRestored: {string.Join(", ", report.RestoredProfiles)}\n" +
-                    (report.RemappedProfiles.Count > 0
-                        ? "Added as new profiles beside the existing ones:\n" +
-                          string.Join("\n", report.RemappedProfiles.Select(r => "  • " + r)) + "\n"
-                        : "") +
-                    (report.SkippedProfiles.Count > 0
-                        ? $"Skipped: {string.Join(", ", report.SkippedProfiles)}\n" : "") +
-                    (report.SafetyBackupPath != null
-                        ? $"Safety backup: {report.SafetyBackupPath}\n" : "") +
-                    $"\n{report.LocalStateAction}\n\n" +
-                    "Now open Google Chrome and click the profile icon (top-right) — the restored profiles " +
-                    "should appear in the profile picker with their original names. Sign in to each Gmail " +
-                    "account manually (saved sessions may not survive a Windows reinstall — DPAPI).",
-                    "Restore complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                ShowRestoreSuccessDialog(report);
+                UpdateUndoButton();
                 await RefreshDetectionAsync();
             }
             else
@@ -466,6 +484,147 @@ public sealed partial class MainForm
             _restoreCancel.Enabled = false;
             SetBusy(false);
         }
+    }
+
+    private void UpdateUndoButton()
+    {
+        var record = LastRestoreStore.Load(LastRestoreRecordPath);
+        bool available = record != null && !record.Undone &&
+                         record.SafetyBackupPath != null &&
+                         Directory.Exists(record.SafetyBackupPath);
+        _restoreUndo.Enabled = available;
+        _restoreUndo.Text = available
+            ? $"↩  Undo Last Restore ({record!.RestoredUtc.ToLocalTime():HH:mm})"
+            : "↩  Undo Last Restore";
+    }
+
+    private void UndoLastRestore()
+    {
+        var record = LastRestoreStore.Load(LastRestoreRecordPath);
+        if (record == null) { UpdateUndoButton(); return; }
+        if (ProfileDetector.IsChromeRunning())
+        {
+            MessageBox.Show(this, RestoreEngine.ChromeRunningMessage,
+                "Close Chrome first", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var confirm = MessageBox.Show(this,
+            $"Undo the restore from {record.RestoredUtc.ToLocalTime():yyyy-MM-dd HH:mm}?\n\n" +
+            $"Package: {record.PackagePath}\n" +
+            $"Destination: {record.DestinationUserDataPath}\n\n" +
+            "Profiles that restore added will be removed, overwritten profiles and the " +
+            "previous Local State will be put back from the safety backup.\n\n" +
+            "Chrome must stay closed. Undo now?",
+            "Undo last restore", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (confirm != DialogResult.Yes) return;
+
+        var undo = RestoreEngine.UndoLastRestore(LastRestoreRecordPath);
+        _restoreLog.Text = string.Join("\r\n", undo.Lines.Concat(undo.Errors));
+        _restoreStatus.Text = undo.Success
+            ? "✓ Restore undone. This PC is back as it was before that restore."
+            : "Undo finished with problems — read the report below.";
+        MessageBox.Show(this,
+            (undo.Success ? "Undo complete ✓\n\n" : "Undo problems:\n\n") +
+            string.Join("\n", undo.Lines.Concat(undo.Errors)),
+            "Undo last restore", MessageBoxButtons.OK,
+            undo.Success ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        UpdateUndoButton();
+        _ = RefreshDetectionAsync();
+    }
+
+    /// <summary>Duplicate-profile choice: true = add anyway, false = skip duplicates,
+    /// null = cancel restore.</summary>
+    private bool? AskDuplicateAction(List<DuplicateProfileWarning> duplicates, bool sameBackupAgain)
+    {
+        var lines = string.Join("\n", duplicates.Select(d =>
+            $"  • {d.DirectoryName} ({d.DisplayName}) — {d.Reason}"));
+        var text =
+            (sameBackupAgain
+                ? "⚠ This exact backup was already restored into this destination. " +
+                  "Restoring it again will add duplicate copies of its profiles.\n\n"
+                : "") +
+            (duplicates.Count > 0
+                ? "These profiles look like profiles already on this PC:\n" + lines +
+                  "\n\nRestoring them adds a second copy with the same name/account in " +
+                  "Chrome's profile picker, which gets confusing with many profiles.\n\n"
+                : "") +
+            "Yes — add them anyway as extra profiles\n" +
+            "No — skip those, restore only the others\n" +
+            "Cancel — do not restore now";
+        var choice = MessageBox.Show(this, text, "Possible duplicate profiles",
+            MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+        return choice switch
+        {
+            DialogResult.Yes => true,
+            DialogResult.No => false,
+            _ => null,
+        };
+    }
+
+    /// <summary>Restore-complete dialog with an "open in Chrome" button per restored
+    /// profile, so the owner can verify each one landed in the picker.</summary>
+    private void ShowRestoreSuccessDialog(RestoreReport report)
+    {
+        using var form = new Form
+        {
+            Text = "Restore complete",
+            Width = 680,
+            Height = 520,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = _theme.Bg,
+        };
+        var summary = _theme.MakeLabel(
+            $"Restore complete ✓  {report.RestoredProfiles.Count} profile(s) restored.\n" +
+            (report.RemappedProfiles.Count > 0
+                ? "Added as new profiles beside the existing ones:\n" +
+                  string.Join("\n", report.RemappedProfiles.Select(r => "  • " + r)) + "\n"
+                : "") +
+            (report.SkippedProfiles.Count > 0
+                ? $"Skipped: {string.Join(", ", report.SkippedProfiles)}\n" : "") +
+            (report.PathRewriteCount > 0
+                ? $"Updated {report.PathRewriteCount} old Windows-user path(s) to this PC.\n" : "") +
+            (report.SafetyBackupPath != null
+                ? $"Safety backup: {report.SafetyBackupPath}\n" : "") +
+            (report.UndoAvailable
+                ? "Changed your mind? 'Undo Last Restore' puts this PC back as it was.\n" : "") +
+            "\nCheck each profile: open it in Chrome below, or click Chrome's profile icon " +
+            "(top-right) to see all profiles in the picker with their original names. " +
+            "Sign in to each Gmail account manually (DPAPI).", 10f);
+        summary.AutoSize = false;
+        summary.Location = new Point(20, 16);
+        summary.Width = 630;
+        summary.Height = 300;
+        form.Controls.Add(summary);
+
+        int y = 326;
+        foreach (var dir in report.RestoredProfiles.Take(6))
+        {
+            var name = _restoreManifest?.Profiles
+                .FirstOrDefault(p => report.RestoredDirectoryMap.TryGetValue(p.DirectoryName, out var d) && d == dir)
+                ?.DisplayName ?? dir;
+            var open = _theme.MakeButton($"Open {name} ({dir}) in Chrome", width: 420);
+            open.Location = new Point(20, y);
+            var captured = dir;
+            open.Click += (_, _) =>
+            {
+                if (!ChromeLocator.OpenProfile(captured))
+                    MessageBox.Show(form, "Google Chrome was not found on this PC. " +
+                        "Install Chrome, then open the profile picker.",
+                        AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            };
+            form.Controls.Add(open);
+            y += 40;
+            if (y > 430) break;
+        }
+        var close = _theme.MakeButton("Close", accent: true, width: 160);
+        close.Location = new Point(490, 460);
+        close.DialogResult = DialogResult.OK;
+        form.Controls.Add(close);
+        form.AcceptButton = close;
+        form.ShowDialog(this);
     }
 
     /// <summary>

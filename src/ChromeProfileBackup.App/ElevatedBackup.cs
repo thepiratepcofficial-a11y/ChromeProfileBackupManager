@@ -63,6 +63,8 @@ public sealed class ElevatedBackupResult
     public bool Verified { get; set; }
     public string VerifyDetail { get; set; } = "";
     public string BackupMode { get; set; } = "";
+    public string BackupId { get; set; } = "";
+    public bool DestinationRenamed { get; set; }
     public List<string> Errors { get; set; } = new();
     public List<string> Warnings { get; set; } = new();
     public string LogText { get; set; } = "";
@@ -78,6 +80,7 @@ public sealed class ElevatedBackupResult
             ProfileCount = ProfileCount, FileCount = FileCount,
             BytesBackedUp = BytesBackedUp, Verified = Verified,
             VerifyDetail = VerifyDetail, BackupMode = BackupMode,
+            BackupId = BackupId, DestinationRenamed = DestinationRenamed,
             LogText = LogText, Duration = TimeSpan.FromSeconds(DurationSeconds),
         };
         report.Errors.AddRange(Errors);
@@ -116,10 +119,13 @@ public static class ElevatedBackup
             {
                 FileName = Environment.ProcessPath
                            ?? throw new InvalidOperationException("Could not locate this app's exe."),
-                Arguments = $"--elevated-backup \"{jobPath}\"",
+                // ArgumentList: correct quoting even when the Windows username / temp
+                // path contains spaces or Unicode (e.g. C:\Users\Isaac PC\...).
                 UseShellExecute = true,   // required for the runas (UAC) verb
                 Verb = "runas",
             };
+            startInfo.ArgumentList.Add("--elevated-backup");
+            startInfo.ArgumentList.Add(jobPath);
             try
             {
                 helper = Process.Start(startInfo);
@@ -271,6 +277,8 @@ public static class ElevatedBackup
                 ProfileCount = report.ProfileCount, FileCount = report.FileCount,
                 BytesBackedUp = report.BytesBackedUp, Verified = report.Verified,
                 VerifyDetail = report.VerifyDetail, BackupMode = report.BackupMode,
+                BackupId = report.BackupId,
+                DestinationRenamed = report.DestinationRenamed,
                 Errors = report.Errors.ToList(), Warnings = report.Warnings.ToList(),
                 LogText = report.LogText, DurationSeconds = report.Duration.TotalSeconds,
             });

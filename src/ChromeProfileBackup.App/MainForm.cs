@@ -79,6 +79,9 @@ public sealed partial class MainForm : Form
         };
     }
 
+    private string LastRestoreRecordPath =>
+        Path.Combine(_appDataDir, "last-restore.json");
+
     private string LogFolder =>
         string.IsNullOrWhiteSpace(_settings.LogFolder)
             ? Path.Combine(_appDataDir, "logs")

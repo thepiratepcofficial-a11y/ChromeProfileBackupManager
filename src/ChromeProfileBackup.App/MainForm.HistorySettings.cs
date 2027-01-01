@@ -90,7 +90,10 @@ public sealed partial class MainForm
         }
         _historyStatus.Text = _history.Entries.Count == 0
             ? "No backup packages yet. Create your first backup from Create Backup."
-            : $"{_history.Entries.Count} package(s) known on this PC.";
+            : $"{_history.Entries.Count} package(s) known on this PC" +
+              (_history.Entries.Any(e => e.IsMissing)
+                  ? $" — ⚠ {_history.Entries.Count(e => e.IsMissing)} missing (moved/deleted, marked in the list)."
+                  : ".");
         UpdateDashboard();
     }
 
