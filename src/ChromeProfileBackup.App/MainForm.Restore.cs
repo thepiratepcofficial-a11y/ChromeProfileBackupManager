@@ -1,0 +1,460 @@
+using ChromeProfileBackup.Core;
+
+namespace ChromeProfileBackup.App;
+
+public sealed partial class MainForm
+{
+    private TextBox _restorePackage = null!, _restorePassword = null!,
+                    _restoreDestination = null!, _restoreLog = null!;
+    private Label _restoreInfo = null!, _restoreStatus = null!;
+    private DataGridView _restoreGrid = null!;
+    private CheckBox _restoreSafety = null!, _restoreKeepOsCrypt = null!,
+                     _restoreRegistry = null!, _restorePolicies = null!, _restoreVerifyHashes = null!;
+    private ProgressBar _restoreProgress = null!;
+    private Button _restoreStart = null!, _restoreCancel = null!, _restoreInspect = null!;
+    private CancellationTokenSource? _restoreCts;
+    private BackupManifest? _restoreManifest;
+    private string? _restoreInspectedPackage;
+
+    private void BuildRestorePage()
+    {
+        var body = AddPage("Restore Backup", "Restore Backup",
+            "Open a .cpb package, choose profiles, and restore them into Chrome's User Data with original names.");
+
+        var top = new Panel { Dock = DockStyle.Top, Height = 236 };
+        body.Controls.Add(top);
+        int y = 0;
+        Control Row(Control control, int height, int x = 0, int width = 1040)
+        {
+            control.Location = new Point(x, y);
+            control.Width = width;
+            control.Height = height;
+            top.Controls.Add(control);
+            y += height + 7;
+            return control;
+        }
+        Label Caption(string text) => _theme.MakeLabel(text, 10f, bold: true, muted: true);
+
+        Row(Caption("Backup package (.cpb)"), 20);
+        _restorePackage = _theme.MakeTextBox();
+        Row(_restorePackage, 30, width: 760);
+        var browse = _theme.MakeButton("Browse…", width: 120);
+        browse.Location = new Point(770, _restorePackage.Location.Y);
+        browse.Click += (_, _) =>
+        {
+            using var dialog = new OpenFileDialog
+            {
+                Title = "Choose a Chrome profile backup package",
+                Filter = "Chrome backup package (*.cpb)|*.cpb|All files (*.*)|*.*",
+            };
+            if (dialog.ShowDialog(this) == DialogResult.OK)
+                SetRestorePackage(dialog.FileName);
+        };
+        top.Controls.Add(browse);
+        _restoreInspect = _theme.MakeButton("Open / Inspect", accent: true, width: 150);
+        _restoreInspect.Location = new Point(900, _restorePackage.Location.Y);
+        _restoreInspect.Click += async (_, _) => await InspectRestorePackageAsync();
+        top.Controls.Add(_restoreInspect);
+
+        Row(Caption("Package password (only if the backup was encrypted)"), 20);
+        _restorePassword = _theme.MakeTextBox(password: true);
+        Row(_restorePassword, 30, width: 420);
+        _restoreInfo = _theme.MakeLabel("No package opened yet.", 10f, muted: true);
+        _restoreInfo.AutoSize = false;
+        _restoreInfo.Location = new Point(440, _restorePassword.Location.Y);
+        _restoreInfo.Width = 610;
+        _restoreInfo.Height = 52;
+        top.Controls.Add(_restoreInfo);
+
+        Row(Caption("Restore destination (Chrome User Data folder)"), 20);
+        _restoreDestination = _theme.MakeTextBox(
+            string.IsNullOrWhiteSpace(_settings.DefaultRestoreUserDataPath)
+                ? ProfileDetector.DefaultUserDataPath()
+                : _settings.DefaultRestoreUserDataPath);
+        Row(_restoreDestination, 30, width: 900);
+        var browseDest = _theme.MakeButton("Browse…", width: 130);
+        browseDest.Location = new Point(910, _restoreDestination.Location.Y);
+        browseDest.Click += (_, _) =>
+        {
+            var picked = PickFolder("Choose the Chrome User Data folder to restore into",
+                _restoreDestination.Text);
+            if (picked != null) _restoreDestination.Text = picked;
+        };
+        top.Controls.Add(browseDest);
+
+        var dpapi = _theme.MakeLabel(
+            "⚠ Saved passwords, cookies and Gmail sessions are protected by Windows (DPAPI). On a fresh Windows " +
+            "they may not work — sign in to each Gmail account again manually. History, bookmarks, extensions " +
+            "and settings are restored as files, and profiles appear in Chrome's profile picker with original names.",
+            9.5f, muted: true);
+        dpapi.AutoSize = false;
+        Row(dpapi, 40);
+
+        // Profile selection grid (middle, fills)
+        _restoreGrid = _theme.MakeGrid();
+        _restoreGrid.Columns.Add(new DataGridViewCheckBoxColumn
+            { Name = "sel", HeaderText = "✓", Width = 44, FillWeight = 8 });
+        _restoreGrid.Columns.Add(new DataGridViewImageColumn
+            { Name = "avatar", HeaderText = "", Width = 52, FillWeight = 10, ImageLayout = DataGridViewImageCellLayout.Zoom });
+        _restoreGrid.Columns.Add(new DataGridViewTextBoxColumn
+            { Name = "name", HeaderText = "Profile name", ReadOnly = true, FillWeight = 34 });
+        _restoreGrid.Columns.Add(new DataGridViewTextBoxColumn
+            { Name = "dir", HeaderText = "Directory", ReadOnly = true, FillWeight = 20 });
+        _restoreGrid.Columns.Add(new DataGridViewTextBoxColumn
+            { Name = "email", HeaderText = "Account", ReadOnly = true, FillWeight = 34 });
+        _restoreGrid.Columns.Add(new DataGridViewTextBoxColumn
+            { Name = "size", HeaderText = "Size in backup", ReadOnly = true, FillWeight = 20 });
+        _restoreGrid.CurrentCellDirtyStateChanged += (_, _) =>
+        {
+            if (_restoreGrid.IsCurrentCellDirty)
+                _restoreGrid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+        };
+        body.Controls.Add(_restoreGrid);
+        _restoreGrid.BringToFront();
+
+        // Options + actions (bottom)
+        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 252 };
+        body.Controls.Add(bottom);
+        int by = 6;
+        void CheckRow(CheckBox check)
+        {
+            check.Location = new Point(0, by);
+            bottom.Controls.Add(check);
+            by += 27;
+        }
+        _restoreSafety = _theme.MakeCheckBox(
+            "Create safety backup of existing Local State + profiles that would be overwritten (recommended)", true);
+        CheckRow(_restoreSafety);
+        _restoreKeepOsCrypt = _theme.MakeCheckBox(
+            "Same Windows user restore — keep backed-up encryption key if destination has no Local State " +
+            "(UNTICK for fresh Windows so Chrome creates a fresh key)", true);
+        CheckRow(_restoreKeepOsCrypt);
+        _restoreVerifyHashes = _theme.MakeCheckBox(
+            "Verify every restored file checksum (slower, safest)", false);
+        CheckRow(_restoreVerifyHashes);
+        _restoreRegistry = _theme.MakeCheckBox(
+            "Also restore Chrome registry keys from the package (OPTIONAL — only if the package contains them)", false);
+        CheckRow(_restoreRegistry);
+        _restorePolicies = _theme.MakeCheckBox(
+            "…including managed Policy keys (⚠ can apply organisation-managed Chrome settings — normally leave OFF)", false);
+        CheckRow(_restorePolicies);
+
+        _restoreProgress = _theme.MakeProgress();
+        _restoreProgress.Location = new Point(0, by + 4);
+        _restoreProgress.Width = 1040;
+        bottom.Controls.Add(_restoreProgress);
+        by += 28;
+        _restoreStatus = _theme.MakeLabel("", 10f, muted: true);
+        _restoreStatus.AutoSize = false;
+        _restoreStatus.Location = new Point(0, by);
+        _restoreStatus.Width = 1040;
+        _restoreStatus.Height = 24;
+        bottom.Controls.Add(_restoreStatus);
+        by += 28;
+
+        var buttons = new FlowLayoutPanel { Location = new Point(0, by), Width = 1040, Height = 46 };
+        var selectAll = _theme.MakeButton("Select All", width: 130);
+        selectAll.Click += (_, _) => SetRestoreSelection(true);
+        var selectNone = _theme.MakeButton("Select None", width: 130);
+        selectNone.Click += (_, _) => SetRestoreSelection(false);
+        _restoreStart = _theme.MakeButton("▶  Start Restore", accent: true, width: 200);
+        _restoreStart.Click += async (_, _) => await StartRestoreAsync();
+        _restoreCancel = _theme.MakeButton("Cancel", width: 130);
+        _restoreCancel.Enabled = false;
+        _restoreCancel.Click += (_, _) => _restoreCts?.Cancel();
+        buttons.Controls.AddRange(new Control[] { selectAll, selectNone, _restoreStart, _restoreCancel });
+        bottom.Controls.Add(buttons);
+        by += 50;
+
+        _restoreLog = _theme.MakeLogBox();
+        _restoreLog.Location = new Point(0, by);
+        _restoreLog.Width = 1040;
+        _restoreLog.Height = Math.Max(40, bottom.Height - by - 4);
+        _restoreLog.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+        bottom.Controls.Add(_restoreLog);
+    }
+
+    private void SetRestorePackage(string path)
+    {
+        _restorePackage.Text = path;
+        _restoreManifest = null;
+        _restoreInspectedPackage = null;
+        _restoreGrid.Rows.Clear();
+        _restoreInfo.Text = PackageEncryption.IsEncryptedFile(path)
+            ? "Encrypted package. Enter its password, then Open / Inspect."
+            : "Package selected. Click Open / Inspect to see its profiles.";
+    }
+
+    private void SetRestoreSelection(bool selected)
+    {
+        foreach (DataGridViewRow row in _restoreGrid.Rows)
+            row.Cells["sel"].Value = selected;
+    }
+
+    private async Task InspectRestorePackageAsync()
+    {
+        var path = _restorePackage.Text.Trim();
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
+        {
+            MessageBox.Show(this, "Choose an existing .cpb backup package first.", AppInfo.Name,
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        _restoreInspect.Enabled = false;
+        _restoreStatus.Text = "Opening package…";
+        try
+        {
+            using var handle = await PackageIO.OpenAsync(path,
+                string.IsNullOrEmpty(_restorePassword.Text) ? null : _restorePassword.Text,
+                string.IsNullOrWhiteSpace(_settings.TempFolder) ? null : _settings.TempFolder);
+            _restoreManifest = handle.Manifest;
+            _restoreInspectedPackage = path;
+
+            _restoreGrid.Rows.Clear();
+            foreach (var p in _restoreManifest.Profiles)
+            {
+                var rowIndex = _restoreGrid.Rows.Add(true,
+                    Theme.InitialAvatar(p.DisplayName), p.DisplayName, p.DirectoryName,
+                    p.UserName, FormatHelpers.Bytes(p.SizeBytes));
+                _restoreGrid.Rows[rowIndex].Tag = p;
+            }
+            _restoreInfo.Text =
+                $"{_restoreManifest.Profiles.Count} profile(s)  •  created " +
+                $"{_restoreManifest.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm}  •  " +
+                $"{(handle.IsEncrypted ? "encrypted" : "NOT encrypted")}  •  " +
+                $"{(_restoreManifest.Complete ? "complete backup" : "⚠ INCOMPLETE backup")}  •  " +
+                $"registry keys in package: {_restoreManifest.Registry.Count}";
+            _restoreStatus.Text = "Package opened. Tick profiles to restore, check the destination, then Start Restore.";
+            var currentChrome = ChromeLocator.ChromeVersion();
+            if (!string.IsNullOrEmpty(_restoreManifest.SourceChromeVersion) &&
+                !string.IsNullOrEmpty(currentChrome) &&
+                int.TryParse(_restoreManifest.SourceChromeVersion.Split('.')[0], out var srcMajor) &&
+                int.TryParse(currentChrome.Split('.')[0], out var dstMajor) && dstMajor < srcMajor)
+            {
+                _restoreInfo.Text += $"\n⚠ Backup was made with Chrome {_restoreManifest.SourceChromeVersion}, " +
+                    $"this PC has older Chrome {currentChrome}. Update Chrome before restoring — " +
+                    "older Chrome may not read newer profile data.";
+            }
+            _restoreLog.Text =
+                $"Package: {path}\r\nSource User Data: {_restoreManifest.SourceUserDataPath}\r\n" +
+                $"Created by app v{_restoreManifest.AppVersion} on {_restoreManifest.SourceMachineName}\r\n" +
+                string.Join("\r\n", _restoreManifest.Profiles.Select(p =>
+                    $"  {p.DirectoryName} — {p.DisplayName} ({p.UserName}) — {FormatHelpers.Bytes(p.SizeBytes)}"));
+
+            _history.AddOrUpdate(new HistoryEntry
+            {
+                PackagePath = path,
+                CreatedUtc = _restoreManifest.CreatedUtc,
+                ProfileCount = _restoreManifest.Profiles.Count,
+                PackageSizeBytes = new FileInfo(path).Length,
+                Encrypted = handle.IsEncrypted,
+                Verified = _history.Entries.FirstOrDefault(e =>
+                    e.PackagePath.Equals(path, StringComparison.OrdinalIgnoreCase))?.Verified,
+                Complete = _restoreManifest.Complete,
+            });
+            UpdateDashboard();
+        }
+        catch (Exception ex)
+        {
+            _restoreManifest = null;
+            _restoreStatus.Text = "Could not open package.";
+            MessageBox.Show(this, ex.Message, "Cannot open backup package",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally { _restoreInspect.Enabled = true; }
+    }
+
+    private async Task StartRestoreAsync()
+    {
+        if (_busy) return;
+        if (_restoreManifest == null || _restoreInspectedPackage == null ||
+            !_restoreInspectedPackage.Equals(_restorePackage.Text.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            MessageBox.Show(this, "Open / Inspect the package first so its profiles are listed.",
+                AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var selected = _restoreGrid.Rows.Cast<DataGridViewRow>()
+            .Where(r => r.Cells["sel"].Value is true && r.Tag is ManifestProfile)
+            .Select(r => ((ManifestProfile)r.Tag!).DirectoryName)
+            .ToList();
+        if (selected.Count == 0)
+        {
+            MessageBox.Show(this, "Tick at least one profile to restore.", AppInfo.Name,
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var destination = _restoreDestination.Text.Trim();
+        if (string.IsNullOrEmpty(destination))
+        {
+            MessageBox.Show(this, "Choose the restore destination (Chrome User Data folder).",
+                AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (ProfileDetector.IsChromeRunning())
+        {
+            MessageBox.Show(this,
+                "Google Chrome is running. Close all Chrome windows first, then restore.\n" +
+                "(This app never closes Chrome for you.)",
+                "Close Chrome first", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var chromeExe = ChromeLocator.FindChromeExe();
+        if (chromeExe == null)
+        {
+            var proceed = MessageBox.Show(this,
+                "Google Chrome was not found in the usual install locations.\n\n" +
+                "Profiles can still be restored into the User Data folder; install Chrome afterwards " +
+                "and it should pick them up. Continue?",
+                "Chrome not found", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (proceed != DialogResult.Yes) return;
+        }
+
+        // Explicit conflict decision — never a silent overwrite.
+        var decisions = new Dictionary<string, ConflictAction>(StringComparer.OrdinalIgnoreCase);
+        var conflicts = RestoreEngine.FindConflicts(_restoreManifest, selected, destination);
+        if (conflicts.Count > 0)
+        {
+            var choice = MessageBox.Show(this,
+                "These profile folders already exist at the destination:\n\n" +
+                string.Join("\n", conflicts.Select(c => "  • " + c)) +
+                "\n\nYES = overwrite them with the backup versions" +
+                (_restoreSafety.Checked ? " (safety backup is created first)" : " (⚠ safety backup is OFF)") +
+                "\nNO = skip them and restore only the others\nCANCEL = restore nothing",
+                "Profiles already exist", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+            if (choice == DialogResult.Cancel) return;
+            var action = choice == DialogResult.Yes ? ConflictAction.Overwrite : ConflictAction.Skip;
+            foreach (var c in conflicts) decisions[c] = action;
+        }
+
+        bool wantRegistry = _restoreRegistry.Checked && _restoreManifest.Registry.Count > 0;
+        if (_restoreRegistry.Checked && _restoreManifest.Registry.Count == 0)
+            MessageBox.Show(this, "This package contains no registry backup, so there is nothing " +
+                "registry-related to restore. Profiles will still be restored normally.",
+                "Registry", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (wantRegistry)
+        {
+            var confirm = MessageBox.Show(this,
+                "Registry restore is OPTIONAL and separate from profile restore.\n\n" +
+                "Keys in this package:\n" +
+                string.Join("\n", _restoreManifest.Registry.Select(r =>
+                    "  • " + r.KeyPath + (r.IsPolicyKey ? "  (policy)" : ""))) +
+                "\n\nExisting keys are safety-exported first. " +
+                (_restorePolicies.Checked
+                    ? "⚠ Policy keys WILL be restored (managed settings may apply)."
+                    : "Policy keys will be skipped.") +
+                "\nHKLM keys need administrator rights.\n\nRestore registry keys after the profiles?",
+                "Confirm registry restore", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (confirm != DialogResult.Yes) wantRegistry = false;
+        }
+
+        var confirmRestore = MessageBox.Show(this,
+            $"Restore {selected.Count} profile(s) into:\n{destination}\n\n" +
+            $"Safety backup: {(_restoreSafety.Checked ? "ON" : "OFF ⚠")}\n" +
+            $"Registry restore: {(wantRegistry ? "yes (after profiles)" : "no")}\n\n" +
+            "Chrome must stay closed during restore. Start now?",
+            "Confirm restore", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (confirmRestore != DialogResult.Yes) return;
+
+        SetBusy(true, _restoreCancel);
+        _restoreStart.Enabled = false;
+        _restoreCancel.Enabled = true;
+        _restoreCts = new CancellationTokenSource();
+        string? registryExtractFolder = wantRegistry
+            ? Path.Combine(Path.GetTempPath(), "cpb-registry-restore-" + Guid.NewGuid().ToString("N"))
+            : null;
+
+        try
+        {
+            var progress = new Progress<OperationProgress>(p =>
+            {
+                _restoreProgress.Value = (int)Math.Clamp(p.Percent * 10, 0, 1000);
+                _restoreStatus.Text =
+                    $"{p.Phase}: {p.Percent:0.0}%  •  {FormatHelpers.Bytes(p.BytesDone)} / {FormatHelpers.Bytes(p.BytesTotal)}" +
+                    (p.FilesTotal > 0 ? $"  •  files {p.FilesDone}/{p.FilesTotal}" : "") +
+                    (p.Eta != null ? $"  •  about {FormatHelpers.Duration(p.Eta.Value)} left" : "") +
+                    (string.IsNullOrEmpty(p.CurrentProfile) ? "" : $"  •  {p.CurrentProfile}");
+            });
+
+            var report = await RestoreEngine.RestoreAsync(new RestoreOptions
+            {
+                PackagePath = _restoreInspectedPackage,
+                Password = string.IsNullOrEmpty(_restorePassword.Text) ? null : _restorePassword.Text,
+                DestinationUserDataPath = destination,
+                SelectedDirectories = selected,
+                ConflictDecisions = decisions,
+                CreateSafetyBackup = _restoreSafety.Checked,
+                KeepBackupOsCryptWhenNoDestination = _restoreKeepOsCrypt.Checked,
+                TempFolder = string.IsNullOrWhiteSpace(_settings.TempFolder) ? null : _settings.TempFolder,
+                LogFilePath = NewLogPath("restore"),
+                RegistryExtractFolder = registryExtractFolder,
+                VerifyRestoredHashes = _restoreVerifyHashes.Checked,
+            }, progress, _restoreCts.Token);
+
+            var logText = report.LogText;
+
+            // Optional registry import, only after profiles, only with the confirmations above.
+            if (wantRegistry && report.RegistryEntriesExtracted.Count > 0 && registryExtractFolder != null)
+            {
+                var safetyFolder = Path.Combine(
+                    Path.GetDirectoryName(Path.GetFullPath(destination))!,
+                    "ChromeRegistrySafetyBackup_" + DateTime.Now.ToString("yyyyMMdd_HHmmss"));
+                var registryReport = RegistryService.ImportKeys(
+                    report.RegistryEntriesExtracted, registryExtractFolder,
+                    _restorePolicies.Checked, safetyFolder);
+                logText += "\r\n--- Registry restore report ---\r\n" +
+                           string.Join("\r\n", registryReport) + "\r\n";
+            }
+
+            _restoreLog.Text = logText;
+            _restoreProgress.Value = report.Success ? 1000 : 0;
+
+            if (report.Cancelled)
+            {
+                _restoreStatus.Text = "Restore cancelled. See the report below.";
+            }
+            else if (report.Success)
+            {
+                _restoreStatus.Text =
+                    $"✓ Restored {report.RestoredProfiles.Count} profile(s) in {FormatHelpers.Duration(report.Duration)}.";
+                MessageBox.Show(this,
+                    $"Restore complete ✓\n\nRestored: {string.Join(", ", report.RestoredProfiles)}\n" +
+                    (report.SkippedProfiles.Count > 0
+                        ? $"Skipped: {string.Join(", ", report.SkippedProfiles)}\n" : "") +
+                    (report.SafetyBackupPath != null
+                        ? $"Safety backup: {report.SafetyBackupPath}\n" : "") +
+                    $"\n{report.LocalStateAction}\n\n" +
+                    "Now open Google Chrome and click the profile icon (top-right) — the restored profiles " +
+                    "should appear in the profile picker with their original names. Sign in to each Gmail " +
+                    "account manually (saved sessions may not survive a Windows reinstall — DPAPI).",
+                    "Restore complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                await RefreshDetectionAsync();
+            }
+            else
+            {
+                _restoreStatus.Text = "Restore finished with problems — read the report below.";
+                MessageBox.Show(this,
+                    "Restore did NOT complete cleanly.\n\n" +
+                    string.Join("\n", report.Errors.Take(8)) +
+                    "\n\nFull details are in the report box and the saved log file.",
+                    "Restore problems", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        catch (Exception ex)
+        {
+            _restoreStatus.Text = "Restore failed: " + ex.Message;
+            MessageBox.Show(this, "Restore failed:\n" + ex.Message, AppInfo.Name,
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            if (registryExtractFolder != null)
+                try { Directory.Delete(registryExtractFolder, recursive: true); } catch { }
+            _restoreCts?.Dispose();
+            _restoreCts = null;
+            _restoreStart.Enabled = true;
+            _restoreCancel.Enabled = false;
+            SetBusy(false);
+        }
+    }
+}
