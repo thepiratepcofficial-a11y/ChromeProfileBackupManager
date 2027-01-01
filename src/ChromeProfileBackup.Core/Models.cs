@@ -5,7 +5,7 @@ public static class AppInfo
 {
     public const string Name = "Chrome Profile Backup & Restore Manager";
     public const string ShortName = "ChromeProfileBackup";
-    public const string Version = "0.1.2";
+    public const string Version = "0.1.3";
     public const string PackageExtension = ".cpb";
     public const int PackageFormatVersion = 1;
 }
@@ -108,7 +108,15 @@ public sealed class BackupManifest
     public string AppName { get; set; } = AppInfo.Name;
     public string AppVersion { get; set; } = AppInfo.Version;
     public DateTime CreatedUtc { get; set; }
+    /// <summary>Unique ID of this backup package (v0.1.3+; empty in older packages).
+    /// Lets the app warn when the same backup is restored twice to the same PC.</summary>
+    public string BackupId { get; set; } = "";
     public string SourceUserDataPath { get; set; } = "";
+    /// <summary>Source Windows user-profile root, e.g. C:\Users\Isaac PC (v0.1.3+).
+    /// Every Windows has its own username — restore rewrites old absolute paths to the
+    /// destination user's paths. Older packages: derived from SourceUserDataPath.</summary>
+    public string SourceUserProfilePath { get; set; } = "";
+    public string SourceUserName { get; set; } = "";
     public string SourceMachineName { get; set; } = "";
     public string SourceChromeVersion { get; set; } = "";   // for version-compatibility warnings
     public bool Encrypted { get; set; }
@@ -171,6 +179,10 @@ public sealed class BackupReport
     public bool Verified { get; set; }
     public string VerifyDetail { get; set; } = "";
     public string BackupMode { get; set; } = BackupModes.ClosedChrome;
+    public string BackupId { get; set; } = "";
+    /// <summary>True when the requested file name already existed and the package was
+    /// written to an auto-suffixed name instead of overwriting the older backup.</summary>
+    public bool DestinationRenamed { get; set; }
     public List<string> Errors { get; } = new();
     public List<string> Warnings { get; } = new();
     public string LogText { get; set; } = "";
@@ -201,6 +213,23 @@ public sealed class RestoreOptions
     /// <summary>Where registry/*.reg entries are extracted for the app layer to import (optional module).</summary>
     public string? RegistryExtractFolder { get; init; }
     public bool VerifyRestoredHashes { get; init; }
+    /// <summary>Destination Windows user-profile root (C:\Users\<name>) for absolute-path
+    /// remapping. Empty = derive from DestinationUserDataPath.</summary>
+    public string DestinationUserProfilePath { get; init; } = "";
+    /// <summary>Where to persist the last-restore record that powers one-click Undo.
+    /// Empty = undo record not saved (undo unavailable).</summary>
+    public string? LastRestoreRecordPath { get; init; }
+}
+
+/// <summary>One backed-up profile that looks like a profile already at the destination
+/// (same account e-mail or same exact display name) — restoring it would create a
+/// confusing duplicate in Chrome's profile picker.</summary>
+public sealed class DuplicateProfileWarning
+{
+    public required string DirectoryName { get; init; }
+    public required string DisplayName { get; init; }
+    public required string Reason { get; init; }
+    public required string ExistingDirectory { get; init; }
 }
 
 public sealed class RestoreReport
@@ -222,6 +251,13 @@ public sealed class RestoreReport
     public string LocalStateAction { get; set; } = "";
     public List<ManifestRegistryEntry> RegistryEntriesExtracted { get; } = new();
     public string? RegistryExtractFolder { get; set; }
+    /// <summary>Absolute paths rewritten for the destination Windows username/folders.</summary>
+    public int PathRewriteCount { get; set; }
+    public int PathRewriteFiles { get; set; }
+    /// <summary>Destination registrations whose folder is missing/empty (reported, not deleted).</summary>
+    public List<string> StaleRegistrations { get; } = new();
+    /// <summary>True when a one-click Undo record was saved for this restore.</summary>
+    public bool UndoAvailable { get; set; }
     public List<string> Errors { get; } = new();
     public List<string> Warnings { get; } = new();
     public string LogText { get; set; } = "";

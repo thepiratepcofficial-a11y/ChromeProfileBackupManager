@@ -28,6 +28,7 @@ public static class BackupEngine
         var stopwatch = Stopwatch.StartNew();
         string? tempZip = null;
         bool destinationTouched = false;
+        string destinationFile = options.DestinationFile;
         IBackupSnapshot? snapshot = null;
 
         try
@@ -45,6 +46,18 @@ public static class BackupEngine
                     "Google Chrome is running and Closed-Chrome backup is selected. Close all Chrome " +
                     "windows first, or switch to Live backup (Chrome can stay open). " +
                     "(This app never closes Chrome for you, so no unsaved browser data is lost.)");
+
+            // ---- Destination name: NEVER silently overwrite an existing backup ----
+            destinationFile = ResolveDestinationFile(options.DestinationFile);
+            if (!destinationFile.Equals(options.DestinationFile, StringComparison.OrdinalIgnoreCase))
+            {
+                report.DestinationRenamed = true;
+                report.PackagePath = destinationFile;
+                var note = $"A backup file already exists at {options.DestinationFile} — it was NOT " +
+                           $"overwritten. This backup will be written to {destinationFile} instead.";
+                report.Warnings.Add(note);
+                log.Line("WARNING: " + note);
+            }
 
             // ---- Resolve where files are read from (live snapshot vs real folder) ----
             string readRoot = options.UserDataPath;
@@ -97,7 +110,7 @@ public static class BackupEngine
             // Shared-read: in live mode Chrome may hold the file open.
             _ = LocalStateService.ReadRegistrations(LiveCopy.ReadAllBytesShared(localStatePath));
 
-            var destDir = Path.GetDirectoryName(Path.GetFullPath(options.DestinationFile))!;
+            var destDir = Path.GetDirectoryName(Path.GetFullPath(destinationFile))!;
             Directory.CreateDirectory(destDir);
 
             // ---- Enumerate exactly what will be backed up ----
@@ -220,13 +233,16 @@ public static class BackupEngine
             }
             else
             {
-                zipTarget = options.DestinationFile + ".partial";
+                zipTarget = destinationFile + ".partial";
             }
 
             var manifest = new BackupManifest
             {
+                BackupId = Guid.NewGuid().ToString("N"),
                 CreatedUtc = DateTime.UtcNow,
                 SourceUserDataPath = options.UserDataPath,
+                SourceUserProfilePath = PathRemapper.UserProfileRootOf(options.UserDataPath),
+                SourceUserName = PathRemapper.UserNameOf(options.UserDataPath),
                 SourceMachineName = Environment.MachineName,
                 SourceChromeVersion = options.SourceChromeVersion ?? "",
                 Encrypted = encrypt,
@@ -316,29 +332,30 @@ public static class BackupEngine
             if (encrypt)
             {
                 progress?.Report(new OperationProgress { Phase = "Encrypting", Message = "Encrypting package (AES-256)…" });
-                var partial = options.DestinationFile + ".partial";
+                var partial = destinationFile + ".partial";
                 await PackageEncryption.EncryptFileAsync(tempZip!, partial, options.Password!, progress, ct)
                     .ConfigureAwait(false);
-                File.Move(partial, options.DestinationFile, overwrite: true);
+                File.Move(partial, destinationFile, overwrite: true);
             }
             else
             {
-                File.Move(zipTarget, options.DestinationFile, overwrite: true);
+                File.Move(zipTarget, destinationFile, overwrite: true);
             }
 
-            report.PackageSizeBytes = new FileInfo(options.DestinationFile).Length;
+            report.BackupId = manifest.BackupId;
+            report.PackageSizeBytes = new FileInfo(destinationFile).Length;
             report.ProfileCount = manifestProfiles.Count;
             report.FileCount = manifest.Files.Count;
             report.BytesBackedUp = bytesDone;
             report.Complete = manifest.Complete;
-            log.Line($"Package written: {options.DestinationFile} ({FormatHelpers.Bytes(report.PackageSizeBytes)}), " +
+            log.Line($"Package written: {destinationFile} ({FormatHelpers.Bytes(report.PackageSizeBytes)}), " +
                      $"complete={report.Complete}");
 
             // ---- Verify what we just wrote ----
             if (options.VerifyAfter != VerifyMode.None)
             {
                 progress?.Report(new OperationProgress { Phase = "Verifying", Message = "Verifying backup package…" });
-                var verify = await PackageIO.VerifyAsync(options.DestinationFile, options.Password,
+                var verify = await PackageIO.VerifyAsync(destinationFile, options.Password,
                     options.VerifyAfter, options.TempFolder, progress, ct).ConfigureAwait(false);
                 report.Verified = verify.Success;
                 report.VerifyDetail = verify.Success
@@ -366,14 +383,21 @@ public static class BackupEngine
             report.Cancelled = true;
             report.Success = false;
             log.Line("Backup cancelled by user. Partial package removed; original Chrome data untouched.");
-            CleanupPartial(options.DestinationFile, destinationTouched);
+            CleanupPartial(destinationFile, destinationTouched);
         }
         catch (Exception ex)
         {
             report.Success = false;
-            report.Errors.Add(ex.Message);
+            var destFolder = Path.GetDirectoryName(Path.GetFullPath(destinationFile));
+            var message = ex is IOException or DirectoryNotFoundException &&
+                          destFolder != null && !Directory.Exists(destFolder)
+                ? $"The backup destination drive/folder disappeared during the backup " +
+                  $"({destFolder}) — was an external drive unplugged? Partial package removed; " +
+                  $"original Chrome data untouched. ({ex.Message})"
+                : ex.Message;
+            report.Errors.Add(message);
             log.Line("ERROR: " + ex);
-            CleanupPartial(options.DestinationFile, destinationTouched);
+            CleanupPartial(destinationFile, destinationTouched);
         }
         finally
         {
@@ -390,6 +414,25 @@ public static class BackupEngine
             OperationLog.WriteToFile(options.LogFilePath, report.LogText);
         }
         return report;
+    }
+
+    /// <summary>
+    /// If the requested .cpb already exists, returns a time-suffixed sibling name
+    /// (Chrome_Backup_2027_01_01_143022.cpb, then -2, -3…) so an older backup is
+    /// never silently overwritten. Returns the input unchanged when it is free.
+    /// </summary>
+    public static string ResolveDestinationFile(string destinationFile)
+    {
+        if (!File.Exists(destinationFile)) return destinationFile;
+        var folder = Path.GetDirectoryName(Path.GetFullPath(destinationFile))!;
+        var stem = Path.GetFileNameWithoutExtension(destinationFile);
+        var ext = Path.GetExtension(destinationFile);
+        var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        var candidate = Path.Combine(folder, $"{stem}_{stamp}{ext}");
+        int n = 2;
+        while (File.Exists(candidate))
+            candidate = Path.Combine(folder, $"{stem}_{stamp}-{n++}{ext}");
+        return candidate;
     }
 
     private static void CleanupPartial(string destinationFile, bool destinationTouched)

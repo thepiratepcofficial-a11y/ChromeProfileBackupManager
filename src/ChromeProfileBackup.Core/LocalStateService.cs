@@ -112,12 +112,17 @@ public static class LocalStateService
             }
             catch (Exception ex)
             {
-                // Never silently destroy a destination file we cannot parse: keep a copy beside it.
-                var aside = destPath + ".unreadable-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                // Corrupt destination Local State: never crash, never silently destroy it.
+                // Keep it beside the new one as "Local State.corrupt-<time>" and register
+                // the restored profiles in a fresh Local State from the backup.
+                var aside = destPath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
                 File.Copy(destPath, aside, overwrite: false);
                 destRoot = PrunedCopy(backupRoot, restoredMap, keepBackupOsCryptWhenNoDestination);
-                action = $"Destination Local State could not be parsed ({ex.Message}); it was kept as " +
-                         $"'{Path.GetFileName(aside)}' and the backed-up Local State (pruned to restored profiles) was used instead.";
+                action = $"Destination Local State was CORRUPT and could not be parsed ({ex.Message}); " +
+                         $"it was kept as '{Path.GetFileName(aside)}' and a fresh Local State registering " +
+                         "the restored profiles was created from the backup. Existing profile folders " +
+                         "were not touched, but Chrome may not list profiles that were only registered " +
+                         "in the corrupt file.";
                 WriteAtomic(destPath, destRoot);
                 return action;
             }

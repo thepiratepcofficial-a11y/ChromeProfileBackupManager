@@ -59,7 +59,11 @@ public sealed class HistoryEntry
     public bool Encrypted { get; set; }
     public bool? Verified { get; set; }          // null = never verified
     public bool Complete { get; set; } = true;
+    /// <summary>Manifest BackupId when known (v0.1.3+ packages); empty for older ones.</summary>
+    public string BackupId { get; set; } = "";
     public string FileName => Path.GetFileName(PackagePath);
+    /// <summary>Package file was moved/deleted since it was recorded.</summary>
+    public bool IsMissing => !File.Exists(PackagePath);
 }
 
 /// <summary>Local JSON history of backup packages this app created or opened. Local only, no cloud.</summary>
@@ -110,5 +114,59 @@ public sealed class HistoryStore
             File.Move(tmp, _path, overwrite: true);
         }
         catch { /* history is a convenience; never break backup/restore over it */ }
+    }
+}
+
+/// <summary>
+/// Record of the most recent restore, persisted so the user can undo it in one click:
+/// previous Local State + overwritten folders live in the safety backup; profiles the
+/// restore added are removed again. Only meaningful while the safety backup exists.
+/// </summary>
+public sealed class LastRestoreRecord
+{
+    public DateTime RestoredUtc { get; set; }
+    public string PackagePath { get; set; } = "";
+    public string BackupId { get; set; } = "";
+    public string DestinationUserDataPath { get; set; } = "";
+    public string? SafetyBackupPath { get; set; }
+    /// <summary>Original directory in backup -> directory restored as.</summary>
+    public Dictionary<string, string> RestoredDirectoryMap { get; set; } = new();
+    /// <summary>Destination folders the restore created (did not exist before): undo deletes them.</summary>
+    public List<string> AddedDirectories { get; set; } = new();
+    /// <summary>Destination folders the restore overwrote: undo puts the safety copies back.</summary>
+    public List<string> OverwrittenDirectories { get; set; } = new();
+    public bool HadLocalStateBefore { get; set; }
+    public bool Undone { get; set; }
+}
+
+public static class LastRestoreStore
+{
+    public static void Save(string path, LastRestoreRecord record)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(record, PackageIO.JsonOptions));
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch { /* undo is a safety net; failing to record must not fail the restore */ }
+    }
+
+    public static LastRestoreRecord? Load(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                return JsonSerializer.Deserialize<LastRestoreRecord>(
+                    File.ReadAllText(path), PackageIO.JsonOptions);
+        }
+        catch { /* corrupted record = no undo, never a crash */ }
+        return null;
+    }
+
+    public static void Clear(string path)
+    {
+        try { File.Delete(path); } catch { }
     }
 }

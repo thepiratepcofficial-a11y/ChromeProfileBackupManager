@@ -30,6 +30,15 @@ namespace ChromeProfileBackup.Core;
 /// </summary>
 public static class RestoreEngine
 {
+    public const string ChromeRunningMessage =
+        "Google Chrome is running. Restore needs Chrome fully closed: Chrome locks profile " +
+        "files and would overwrite restored data with its in-memory state when it exits.\n\n" +
+        "Close all Chrome windows first. Note: Chrome can keep running in the background " +
+        "even with no window open — check the system tray (bottom-right, ^ arrow) for the " +
+        "Chrome icon, right-click it and choose Exit; or turn off Chrome Settings > System > " +
+        "\"Continue running background apps when Google Chrome is closed\". Then restore. " +
+        "(This app never closes Chrome for you.)";
+
     /// <summary>
     /// Selected profiles that collide with the destination: the folder already exists with
     /// files, OR the destination Local State already registers that directory (restoring
@@ -49,6 +58,79 @@ public static class RestoreEngine
                 conflicts.Add(dir);
         }
         return conflicts;
+    }
+
+    /// <summary>
+    /// Backed-up profiles that look like a profile already at the destination: same
+    /// account e-mail (info_cache user_name) or same exact display name. Restoring one
+    /// creates a second, confusingly identical entry in Chrome's profile picker (the
+    /// classic "I restored the same backup twice" trap with 100 profiles). The UI warns
+    /// and offers Add anyway / Skip those / Cancel. A profile restoring over its own
+    /// directory (Overwrite) is not a duplicate — that is the conflict flow.
+    /// </summary>
+    public static List<DuplicateProfileWarning> FindDuplicates(BackupManifest manifest,
+        IReadOnlyList<string> selected, string destinationUserDataPath)
+    {
+        var warnings = new List<DuplicateProfileWarning>();
+        Dictionary<string, LocalStateService.ProfileRegistration> existing;
+        var localState = Path.Combine(destinationUserDataPath, "Local State");
+        if (!File.Exists(localState)) return warnings;
+        try { existing = LocalStateService.ReadRegistrations(localState); }
+        catch { return warnings; }   // corrupt destination Local State handled in merge
+
+        foreach (var dir in selected)
+        {
+            var profile = manifest.Profiles.FirstOrDefault(p => p.DirectoryName == dir);
+            if (profile == null) continue;
+            foreach (var (existingDir, reg) in existing)
+            {
+                if (existingDir.Equals(dir, StringComparison.OrdinalIgnoreCase)) continue;
+                string? reason = null;
+                if (!string.IsNullOrWhiteSpace(profile.UserName) &&
+                    profile.UserName.Equals(reg.UserName, StringComparison.OrdinalIgnoreCase))
+                    reason = $"same account ({profile.UserName}) already exists as {existingDir} ({reg.Name})";
+                else if (!string.IsNullOrWhiteSpace(profile.DisplayName) &&
+                         profile.DisplayName.Equals(reg.Name, StringComparison.OrdinalIgnoreCase))
+                    reason = $"same profile name \"{profile.DisplayName}\" already exists as {existingDir}";
+                if (reason != null)
+                {
+                    warnings.Add(new DuplicateProfileWarning
+                    {
+                        DirectoryName = dir,
+                        DisplayName = profile.DisplayName,
+                        Reason = reason,
+                        ExistingDirectory = existingDir,
+                    });
+                    break;
+                }
+            }
+        }
+        return warnings;
+    }
+
+    /// <summary>
+    /// Destination Local State registrations whose profile folder is missing or empty.
+    /// Reported to the user, never silently deleted (Chrome itself may still list them
+    /// in the picker as broken entries; removing them is the user's call in Chrome).
+    /// </summary>
+    public static List<string> FindStaleRegistrations(string destinationUserDataPath)
+    {
+        var stale = new List<string>();
+        var localState = Path.Combine(destinationUserDataPath, "Local State");
+        if (!File.Exists(localState)) return stale;
+        Dictionary<string, LocalStateService.ProfileRegistration> regs;
+        try { regs = LocalStateService.ReadRegistrations(localState); }
+        catch { return stale; }
+        foreach (var (dir, reg) in regs)
+        {
+            var folder = Path.Combine(destinationUserDataPath, dir);
+            bool missing = !Directory.Exists(folder) ||
+                           !Directory.EnumerateFileSystemEntries(folder).Any();
+            if (missing)
+                stale.Add($"{dir} ({reg.Name}) — registered in Local State but its folder is " +
+                          (Directory.Exists(folder) ? "empty" : "missing"));
+        }
+        return stale;
     }
 
     private static HashSet<string> DestinationRegistrations(string destinationUserDataPath)
@@ -155,10 +237,7 @@ public static class RestoreEngine
             if (options.SelectedDirectories.Count == 0)
                 throw new InvalidOperationException("No profiles selected to restore.");
             if (options.CheckChromeRunning && ProfileDetector.IsChromeRunning())
-                throw new InvalidOperationException(
-                    "Google Chrome is running. Restore needs Chrome closed: Chrome locks profile " +
-                    "files and would overwrite restored data with its in-memory state when it exits. " +
-                    "Close all Chrome windows first, then restore. (This app never closes Chrome for you.)");
+                throw new InvalidOperationException(ChromeRunningMessage);
 
             log.Line($"Restore started. Package: {options.PackagePath}");
             log.Line($"Destination User Data: {options.DestinationUserDataPath}");
@@ -212,16 +291,70 @@ public static class RestoreEngine
                 }
             }
 
-            // ---- Disk space ----
-            long needed = manifest.Files
+            // ---- Disk space: extracted profiles + safety backup + temp decrypted zip ----
+            long extractedBytes = manifest.Files
                 .Where(f => f.ProfileDirectory != null && toRestore.Contains(f.ProfileDirectory))
                 .Sum(f => f.Size);
+            long safetyBytes = 0;
+            if (options.CreateSafetyBackup)
+            {
+                var ls = Path.Combine(options.DestinationUserDataPath, "Local State");
+                if (File.Exists(ls)) safetyBytes += new FileInfo(ls).Length;
+                foreach (var dir in conflicts.Where(c =>
+                             options.ConflictDecisions.TryGetValue(c, out var a) &&
+                             a == ConflictAction.Overwrite))
+                    safetyBytes += DirectorySize(Path.Combine(options.DestinationUserDataPath, dir));
+            }
+            long tempBytes = handle.IsEncrypted
+                ? new FileInfo(options.PackagePath).Length : 0;
+            var tempFolder = string.IsNullOrWhiteSpace(options.TempFolder)
+                ? Path.GetTempPath() : options.TempFolder;
+            bool tempSameDrive = SameDrive(tempFolder, options.DestinationUserDataPath);
+            long neededAtDestination = extractedBytes + safetyBytes +
+                                       (tempSameDrive ? tempBytes : 0);
             long free = PackageIO.FreeSpaceBytes(options.DestinationUserDataPath);
-            log.Line($"Space needed: {FormatHelpers.Bytes(needed)}; free at destination: {FormatHelpers.Bytes(free)}");
-            if (free < needed)
+            log.Line($"Space: profiles {FormatHelpers.Bytes(extractedBytes)} + safety backup " +
+                     $"{FormatHelpers.Bytes(safetyBytes)}" +
+                     (tempBytes > 0
+                         ? $" + temp decrypted package {FormatHelpers.Bytes(tempBytes)}" +
+                           (tempSameDrive ? " (same drive)" : $" (temp folder {tempFolder})")
+                         : "") +
+                     $"; free at destination: {FormatHelpers.Bytes(free)}");
+            if (free < neededAtDestination)
                 throw new IOException(
-                    $"Not enough disk space at the destination. Need about {FormatHelpers.Bytes(needed)}, " +
-                    $"only {FormatHelpers.Bytes(free)} free. Nothing was changed.");
+                    $"Not enough disk space at the destination. Need about " +
+                    $"{FormatHelpers.Bytes(neededAtDestination)} (profiles " +
+                    $"{FormatHelpers.Bytes(extractedBytes)} + safety backup " +
+                    $"{FormatHelpers.Bytes(safetyBytes)}" +
+                    (tempSameDrive && tempBytes > 0
+                        ? $" + temp decrypted package {FormatHelpers.Bytes(tempBytes)}" : "") +
+                    $"), only {FormatHelpers.Bytes(free)} free. Nothing was changed.");
+            if (!tempSameDrive && tempBytes > 0)
+            {
+                long freeTemp = PackageIO.FreeSpaceBytes(tempFolder);
+                if (freeTemp < tempBytes)
+                    throw new IOException(
+                        $"Not enough disk space in the temp folder ({tempFolder}) to decrypt this " +
+                        $"package. Need about {FormatHelpers.Bytes(tempBytes)}, only " +
+                        $"{FormatHelpers.Bytes(freeTemp)} free. Nothing was changed.");
+            }
+
+            // Stale destination registrations: report only, never silently delete.
+            report.StaleRegistrations.AddRange(FindStaleRegistrations(options.DestinationUserDataPath));
+            foreach (var stale in report.StaleRegistrations)
+            {
+                report.Warnings.Add("Stale profile registration at destination: " + stale +
+                    ". It was left as-is; remove it in Chrome if it shows as a broken profile.");
+                log.Line("WARNING stale registration: " + stale);
+            }
+
+            // Snapshot of destination state for the one-click Undo record.
+            bool hadLocalStateBefore = File.Exists(
+                Path.Combine(options.DestinationUserDataPath, "Local State"));
+            var preExistingDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (Directory.Exists(options.DestinationUserDataPath))
+                foreach (var d in Directory.EnumerateDirectories(options.DestinationUserDataPath))
+                    preExistingDirs.Add(Path.GetFileName(d));
 
             Directory.CreateDirectory(options.DestinationUserDataPath);
 
@@ -351,20 +484,29 @@ public static class RestoreEngine
                 log.Line($"Restored top-level file: {name}");
             }
 
-            // ---- Remapped profiles: fix absolute old-profile paths inside Preferences ----
+            // ---- Username / folder path remapping ----
+            // Every Windows has its own username: absolute paths inside profile files
+            // still point at C:\\Users\\<old name>\\... and at the old profile folder.
+            // Rewrite them to this PC's user folder + the folder actually restored as,
+            // for EVERY restored profile (not only remapped ones).
             foreach (var dir in toRestore)
             {
                 var destDir = plan[dir];
-                if (destDir.Equals(dir, StringComparison.OrdinalIgnoreCase)) continue;
-                int rewritten = RewriteProfileAbsolutePaths(manifest.SourceUserDataPath, dir,
-                    options.DestinationUserDataPath, destDir);
-                log.Line(rewritten > 0
-                    ? $"Updated {rewritten} absolute path reference(s) in {destDir} Preferences/Secure Preferences " +
-                      $"from the old {dir} folder to the new one."
-                    : $"No absolute old-folder paths found in {destDir} Preferences (normal — Chrome " +
-                      "keeps profile data relative to the profile folder and tolerates the new directory " +
-                      "name when Local State registration matches).");
+                var mappings = PathRemapper.BuildMappings(
+                    manifest.SourceUserDataPath, dir,
+                    options.DestinationUserDataPath, destDir,
+                    manifest.SourceUserProfilePath, options.DestinationUserProfilePath);
+                var (filesChanged, paths) = PathRemapper.RewriteProfileFolder(
+                    Path.Combine(options.DestinationUserDataPath, destDir), mappings);
+                report.PathRewriteFiles += filesChanged;
+                report.PathRewriteCount += paths;
+                if (paths > 0)
+                    log.Line($"Path remap {dir} -> {destDir}: {paths} absolute path reference(s) " +
+                             $"in {filesChanged} file(s) updated to this Windows user/folder.");
             }
+            if (report.PathRewriteCount == 0)
+                log.Line("Path remap: no old absolute paths found in profile text files (normal — " +
+                         "Chrome keeps most profile data relative to the profile folder).");
 
             // ---- Register profiles in Local State (names/avatars in the profile picker) ----
             if (!entries.TryGetValue(PackageIO.LocalStateEntry, out var localStateEntry))
@@ -380,6 +522,24 @@ public static class RestoreEngine
                 options.DestinationUserDataPath, backupLocalState, report.RestoredDirectoryMap,
                 options.KeepBackupOsCryptWhenNoDestination);
             log.Line("Local State: " + report.LocalStateAction);
+            {
+                // Merged registrations can carry absolute paths from the source PC too.
+                var lsMappings = PathRemapper.BuildMappings(
+                    manifest.SourceUserDataPath, "",
+                    options.DestinationUserDataPath, "",
+                    manifest.SourceUserProfilePath, options.DestinationUserProfilePath)
+                    .Where(m => !m.From.EndsWith("\\") && m.From.Length > 3).ToList();
+                // BuildMappings with empty dirs adds User Data + user-root mappings only
+                // when they differ; drop any accidental profile-folder mapping.
+                int lsPaths = PathRemapper.RewriteFile(
+                    Path.Combine(options.DestinationUserDataPath, "Local State"), lsMappings);
+                if (lsPaths > 0)
+                {
+                    report.PathRewriteCount += lsPaths;
+                    report.PathRewriteFiles += 1;
+                    log.Line($"Path remap Local State: {lsPaths} absolute path reference(s) updated.");
+                }
+            }
 
             // ---- Registry entries: extract only. Importing is the app layer's explicit,
             //      separately-confirmed step (optional module, never automatic). ----
@@ -426,6 +586,32 @@ public static class RestoreEngine
                 }
             }
 
+            // ---- One-click Undo record (needs the safety backup to go back to) ----
+            if (report.RestoredProfiles.Count > 0 &&
+                !string.IsNullOrWhiteSpace(options.LastRestoreRecordPath) &&
+                report.SafetyBackupPath != null)
+            {
+                LastRestoreStore.Save(options.LastRestoreRecordPath, new LastRestoreRecord
+                {
+                    RestoredUtc = DateTime.UtcNow,
+                    PackagePath = options.PackagePath,
+                    BackupId = manifest.BackupId,
+                    DestinationUserDataPath = options.DestinationUserDataPath,
+                    SafetyBackupPath = report.SafetyBackupPath,
+                    RestoredDirectoryMap = new Dictionary<string, string>(report.RestoredDirectoryMap),
+                    AddedDirectories = report.RestoredProfiles
+                        .Where(d => !preExistingDirs.Contains(d)).ToList(),
+                    OverwrittenDirectories = conflicts
+                        .Where(c => options.ConflictDecisions.TryGetValue(c, out var a) &&
+                                    a == ConflictAction.Overwrite &&
+                                    report.RestoredProfiles.Contains(c))
+                        .ToList(),
+                    HadLocalStateBefore = hadLocalStateBefore,
+                });
+                report.UndoAvailable = true;
+                log.Line("Undo record saved — 'Undo Last Restore' can put this PC back as it was.");
+            }
+
             report.Success = report.RestoredProfiles.Count > 0 && report.Errors.Count == 0;
             log.Line($"Restore finished. Restored: {report.RestoredProfiles.Count}, " +
                      $"skipped: {report.SkippedProfiles.Count}, errors: {report.Errors.Count}");
@@ -456,61 +642,117 @@ public static class RestoreEngine
         return report;
     }
 
-    /// <summary>
-    /// A profile restored under a new directory name (AddAsNew) may carry absolute paths
-    /// pointing at its old folder inside Preferences / Secure Preferences (rare — Chrome
-    /// stores almost everything relative to the profile folder, extension data is keyed by
-    /// extension ID, and the profile name/avatar live in Local State info_cache, which the
-    /// merge registers under the new directory). Rewrite exact old-profile-path prefixes
-    /// (plain, JSON-escaped and forward-slash spellings) to the new folder. Binary stores
-    /// (LevelDB under Local Extension Settings etc.) are left alone: Chrome rebuilds or
-    /// tolerates stale paths there. Returns how many references were rewritten.
-    /// </summary>
-    private static int RewriteProfileAbsolutePaths(string sourceUserDataPath, string originalDir,
-        string destinationUserDataPath, string destDir)
+    private static long DirectorySize(string path)
     {
-        if (string.IsNullOrWhiteSpace(sourceUserDataPath)) return 0;
-        var oldPath = Path.Combine(sourceUserDataPath, originalDir);
-        var newPath = Path.Combine(destinationUserDataPath, destDir);
-        if (oldPath.Equals(newPath, StringComparison.OrdinalIgnoreCase)) return 0;
-
-        var variants = new (string From, string To)[]
+        if (!Directory.Exists(path)) return 0;
+        long total = 0;
+        try
         {
-            (oldPath.Replace("\\", "\\\\"), newPath.Replace("\\", "\\\\")),   // JSON-escaped
-            (oldPath, newPath),                                               // plain
-            (oldPath.Replace("\\", "/"), newPath.Replace("\\", "/")),         // forward slashes
-        };
-
-        int rewritten = 0;
-        foreach (var fileName in new[] { "Preferences", "Secure Preferences" })
-        {
-            var file = Path.Combine(destinationUserDataPath, destDir, fileName);
-            if (!File.Exists(file)) continue;
-            string text;
-            try { text = File.ReadAllText(file); } catch { continue; }
-            var updated = text;
-            foreach (var (from, to) in variants)
+            foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
             {
-                if (from.Length == 0) continue;
-                int count = 0, index = 0;
-                while ((index = updated.IndexOf(from, index, StringComparison.OrdinalIgnoreCase)) >= 0)
-                {
-                    count++;
-                    index += from.Length;
-                }
-                if (count > 0)
-                {
-                    updated = updated.Replace(from, to, StringComparison.OrdinalIgnoreCase);
-                    rewritten += count;
-                }
-            }
-            if (!updated.Equals(text, StringComparison.Ordinal))
-            {
-                try { File.WriteAllText(file, updated); }
-                catch { /* a failed rewrite must not fail the restore; Chrome tolerates stale paths */ }
+                try { total += new FileInfo(file).Length; } catch { }
             }
         }
-        return rewritten;
+        catch { /* estimate only */ }
+        return total;
+    }
+
+    private static bool SameDrive(string a, string b)
+    {
+        try
+        {
+            var ra = Path.GetPathRoot(Path.GetFullPath(a));
+            var rb = Path.GetPathRoot(Path.GetFullPath(b));
+            return ra != null && rb != null &&
+                   ra.Equals(rb, StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    public sealed class UndoReport
+    {
+        public bool Success { get; set; }
+        public List<string> Lines { get; } = new();
+        public List<string> Errors { get; } = new();
+    }
+
+    /// <summary>
+    /// Undoes the last restore recorded at <paramref name="recordPath"/>: removes the
+    /// profile folders that restore added, puts back overwritten folders and the
+    /// previous Local State from the safety backup. Chrome must be closed. The record
+    /// is cleared on success so Undo cannot run twice.
+    /// </summary>
+    public static UndoReport UndoLastRestore(string recordPath, bool checkChromeRunning = true)
+    {
+        var report = new UndoReport();
+        var record = LastRestoreStore.Load(recordPath);
+        if (record == null || record.Undone)
+        {
+            report.Errors.Add("No undoable restore is recorded on this PC.");
+            return report;
+        }
+        if (checkChromeRunning && ProfileDetector.IsChromeRunning())
+        {
+            report.Errors.Add(ChromeRunningMessage);
+            return report;
+        }
+        if (string.IsNullOrWhiteSpace(record.SafetyBackupPath) ||
+            !Directory.Exists(record.SafetyBackupPath))
+        {
+            report.Errors.Add(
+                $"The safety backup for that restore no longer exists ({record.SafetyBackupPath}), " +
+                "so it cannot be undone automatically. Nothing was changed.");
+            return report;
+        }
+        var dest = record.DestinationUserDataPath;
+        try
+        {
+            foreach (var dir in record.AddedDirectories)
+            {
+                var path = Path.Combine(dest, dir);
+                if (Directory.Exists(path))
+                {
+                    Directory.Delete(path, recursive: true);
+                    report.Lines.Add($"Removed profile added by the restore: {dir}");
+                }
+            }
+            foreach (var dir in record.OverwrittenDirectories)
+            {
+                var current = Path.Combine(dest, dir);
+                var safetyCopy = Path.Combine(record.SafetyBackupPath, dir);
+                if (!Directory.Exists(safetyCopy))
+                {
+                    report.Errors.Add($"Safety copy missing for overwritten profile {dir} — left as restored.");
+                    continue;
+                }
+                if (Directory.Exists(current)) Directory.Delete(current, recursive: true);
+                CopyDirectory(safetyCopy, current);
+                report.Lines.Add($"Restored overwritten profile from safety backup: {dir}");
+            }
+            var localState = Path.Combine(dest, "Local State");
+            var safetyLocalState = Path.Combine(record.SafetyBackupPath, "Local State");
+            if (File.Exists(safetyLocalState))
+            {
+                File.Copy(safetyLocalState, localState, overwrite: true);
+                report.Lines.Add("Previous Local State restored (profile registrations back as before).");
+            }
+            else if (!record.HadLocalStateBefore && File.Exists(localState))
+            {
+                File.Delete(localState);
+                report.Lines.Add("Removed the Local State created by the restore (none existed before).");
+            }
+            report.Success = report.Errors.Count == 0;
+            if (report.Success)
+            {
+                LastRestoreStore.Clear(recordPath);
+                report.Lines.Add("Undo complete. Open Chrome and check the profile picker.");
+            }
+        }
+        catch (Exception ex)
+        {
+            report.Errors.Add("Undo failed part-way: " + ex.Message);
+        }
+        return report;
     }
 
     private static void CreateSafetyBackup(string destinationUserDataPath,
