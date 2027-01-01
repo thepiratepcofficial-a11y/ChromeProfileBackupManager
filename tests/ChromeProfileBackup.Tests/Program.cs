@@ -386,6 +386,157 @@ try
     Check(backupCancel.Cancelled && !File.Exists(pkgCancel) && !File.Exists(pkgCancel + ".partial"),
         "cancelled backup leaves no partial package");
 
+
+    // ---------- Live backup (v0.1.1): modes, shared copy, snapshot ----------
+    Section("Live backup modes");
+    var detectionRunning = new DetectionResult
+    {
+        UserDataPath = userData, LocalStatePath = Path.Combine(userData, "Local State"),
+        UserDataExists = true, LocalStateExists = true, ChromeRunning = true,
+        Profiles = detection.Profiles,
+    };
+    var healthClosedRunning = HealthChecker.CheckBeforeBackup(detectionRunning, dirNames, root,
+        encryptionOn: true, tempFolder: null, includeCache: false, BackupMode.ClosedChrome);
+    Check(!healthClosedRunning.CanProceed &&
+          healthClosedRunning.Items.Any(i => i.Level == HealthLevel.Error && i.Text.Contains("Closed-Chrome")),
+        "Chrome running BLOCKS closed-Chrome mode");
+    var healthLiveRunning = HealthChecker.CheckBeforeBackup(detectionRunning, dirNames, root,
+        encryptionOn: true, tempFolder: null, includeCache: false, BackupMode.Live);
+    Check(healthLiveRunning.CanProceed &&
+          healthLiveRunning.Items.Any(i => i.Level == HealthLevel.Warning && i.Text.Contains("Live backup")),
+        "Chrome running only WARNS in live mode (snapshot method explained)");
+
+    using (var handleClosed = await PackageIO.OpenAsync(pkgAll, null, null))
+        Check(handleClosed.Manifest.BackupMode == BackupModes.ClosedChrome,
+            "manifest backupMode recorded: closed-chrome");
+
+    // Shared-read fallback: History held open for writing (like Chrome's SQLite),
+    // snapshot provider failing (VSS unavailable) + explicit fallback allowed.
+    var liveData = Path.Combine(root, "Live User Data");
+    var liveProfile = Path.Combine(liveData, "Default");
+    Directory.CreateDirectory(liveProfile);
+    File.WriteAllText(Path.Combine(liveData, "Local State"),
+        "{\"profile\":{\"info_cache\":{\"Default\":{\"name\":\"Live Person\"," +
+        "\"user_name\":\"live@example.com\",\"avatar_icon\":\"\"}}}}");
+    File.WriteAllText(Path.Combine(liveProfile, "Preferences"), "{\"profile\":{\"name\":\"Live Person\"}}");
+    File.WriteAllText(Path.Combine(liveProfile, "Bookmarks"), "{\"roots\":{}}");
+    var historyPath = Path.Combine(liveProfile, "History");
+    File.WriteAllBytes(Path.Combine(liveProfile, "History-wal"), Encoding.UTF8.GetBytes("wal-sidecar"));
+    await using var historyLock = new FileStream(historyPath, FileMode.Create, FileAccess.Write,
+        FileShare.ReadWrite | FileShare.Delete);
+    historyLock.Write(Encoding.UTF8.GetBytes("live-history-db-content"));
+    historyLock.Flush();
+
+    var pkgLive = Path.Combine(root, "live-shared.cpb");
+    var backupLive = await BackupEngine.CreateBackupAsync(new BackupOptions
+    {
+        UserDataPath = liveData, SelectedDirectories = new[] { "Default" },
+        DestinationFile = pkgLive, CheckChromeRunning = false,
+        Mode = BackupMode.Live, SnapshotProvider = new FakeSnapshotProvider(null),
+        AllowSharedCopyFallback = true, VerifyAfter = VerifyMode.Full,
+    });
+    Check(backupLive.Success && backupLive.BackupMode == BackupModes.LiveSharedCopy,
+        "live shared-copy backup succeeds with History held open for writing");
+    using (var handleLive = await PackageIO.OpenAsync(pkgLive, null, null))
+        Check(handleLive.Manifest.BackupMode == BackupModes.LiveSharedCopy &&
+              handleLive.Manifest.Files.Any(f => f.EntryPath == "profiles/Default/History") &&
+              handleLive.Manifest.Files.Any(f => f.EntryPath == "profiles/Default/History-wal"),
+            "manifest backupMode live-shared-copy; History + -wal sidecar included");
+
+    // A file locked exclusively must be an error + incomplete, never a silent skip.
+    var lockedPath = Path.Combine(liveProfile, "Locked.db");
+    await using var exclusiveLock = new FileStream(lockedPath, FileMode.Create, FileAccess.Write, FileShare.None);
+    exclusiveLock.Write(Encoding.UTF8.GetBytes("locked"));
+    exclusiveLock.Flush();
+    var pkgLiveLocked = Path.Combine(root, "live-locked.cpb");
+    var backupLiveLocked = await BackupEngine.CreateBackupAsync(new BackupOptions
+    {
+        UserDataPath = liveData, SelectedDirectories = new[] { "Default" },
+        DestinationFile = pkgLiveLocked, CheckChromeRunning = false,
+        Mode = BackupMode.Live, SnapshotProvider = new FakeSnapshotProvider(null),
+        AllowSharedCopyFallback = true, VerifyAfter = VerifyMode.None,
+    });
+    Check(!backupLiveLocked.Complete &&
+          backupLiveLocked.Errors.Any(e => e.Contains("Locked.db")) &&
+          File.Exists(pkgLiveLocked),
+        "exclusively locked file = error + incomplete package (never silent)");
+
+    // Snapshot path (fake provider; real VSS needs Windows + admin).
+    var fakeSnapshot = new FakeSnapshot(userData);
+    var pkgVss = Path.Combine(root, "live-vss.cpb");
+    var backupVss = await BackupEngine.CreateBackupAsync(new BackupOptions
+    {
+        UserDataPath = userData, SelectedDirectories = new[] { "Default" },
+        DestinationFile = pkgVss, CheckChromeRunning = false,
+        Mode = BackupMode.Live, SnapshotProvider = new FakeSnapshotProvider(fakeSnapshot),
+        AllowSharedCopyFallback = false, VerifyAfter = VerifyMode.Quick,
+    });
+    Check(backupVss.Success && backupVss.BackupMode == BackupModes.LiveVss && fakeSnapshot.Disposed,
+        "live snapshot backup: mode live-vss, snapshot always deleted afterwards");
+    using (var handleVss = await PackageIO.OpenAsync(pkgVss, null, null))
+        Check(handleVss.Manifest.BackupMode == BackupModes.LiveVss,
+            "manifest backupMode recorded: live-vss");
+
+    // ---------- Auto destination drive selection (v0.1.1) ----------
+    Section("Auto destination drive selection");
+    const long GB = 1024L * 1024 * 1024;
+    DriveCandidate Cand(string root, DriveType type, long freeGb, bool ready = true,
+                        bool system = false, bool userData = false) => new()
+    {
+        Root = root, Type = type, IsReady = ready, FreeBytes = freeGb * GB,
+        TotalBytes = 500 * GB, IsSystemDrive = system, ContainsUserData = userData,
+    };
+    var cDrive = Cand(@"C:\", DriveType.Fixed, 60, system: true, userData: true);
+    const string userDataWin = @"C:\Users\Test\AppData\Local\Google\Chrome\User Data";
+    const string fallback = @"C:\Users\Test\Documents";
+
+    var pickExternal = DriveSelector.Choose(
+        new[] { cDrive, Cand(@"D:\", DriveType.Fixed, 200), Cand(@"E:\", DriveType.Removable, 100) },
+        10 * GB, fallback, userDataWin);
+    Check(pickExternal.Kind == DriveChoiceKind.ExternalDrive &&
+          pickExternal.Folder == @"E:\ChromeProfileBackups" && pickExternal.EnoughSpace &&
+          !pickExternal.SameDriveAsUserData,
+        "external drive preferred over other partition");
+
+    var pickPartition = DriveSelector.Choose(
+        new[] { cDrive, Cand(@"D:\", DriveType.Fixed, 200) }, 10 * GB, fallback, userDataWin);
+    Check(pickPartition.Kind == DriveChoiceKind.OtherPartition &&
+          pickPartition.Folder == @"D:\ChromeProfileBackups" && pickPartition.EnoughSpace,
+        "other partition preferred over system drive C:");
+
+    var pickMostFree = DriveSelector.Choose(
+        new[] { cDrive, Cand(@"D:\", DriveType.Fixed, 50), Cand(@"F:\", DriveType.Fixed, 300) },
+        10 * GB, fallback, userDataWin);
+    Check(pickMostFree.Root == @"F:\", "most free partition wins");
+
+    var pickShort = DriveSelector.Choose(
+        new[] { cDrive, Cand(@"D:\", DriveType.Fixed, 5) }, 10 * GB, fallback, userDataWin);
+    Check(pickShort.Kind == DriveChoiceKind.InsufficientSpace && !pickShort.EnoughSpace &&
+          pickShort.Folder == @"D:\ChromeProfileBackups",
+        "insufficient space: best non-system drive chosen but flagged");
+
+    var pickMargin = DriveSelector.Choose(
+        new[] { cDrive, Cand(@"E:\", DriveType.Removable, 10), Cand(@"D:\", DriveType.Fixed, 200) },
+        10 * GB, fallback, userDataWin);
+    Check(pickMargin.Kind == DriveChoiceKind.OtherPartition,
+        "estimate + 5% margin: external with exactly estimate free is not enough");
+
+    var pickOnlyC = DriveSelector.Choose(new[] { cDrive }, 10 * GB, fallback, userDataWin);
+    Check(pickOnlyC.Kind == DriveChoiceKind.FallbackSameDrive &&
+          pickOnlyC.Folder == fallback && pickOnlyC.SameDriveAsUserData,
+        "only C: exists: fallback folder with same-drive flag");
+
+    var pickNotReady = DriveSelector.Choose(
+        new[] { cDrive, Cand(@"E:\", DriveType.Removable, 500, ready: false),
+                Cand(@"D:\", DriveType.Fixed, 200) },
+        10 * GB, fallback, userDataWin);
+    Check(pickNotReady.Kind == DriveChoiceKind.OtherPartition && pickNotReady.Root == @"D:\",
+        "not-ready drives are ignored");
+
+    Check(DriveSelector.IsSameDrive(@"C:\Users\Test\Downloads", userDataWin) &&
+          !DriveSelector.IsSameDrive(@"D:\ChromeProfileBackups", userDataWin),
+        "same-drive detection for health-check warning");
+
     // ---------- Settings / history stores ----------
     Section("Settings + history stores");
     var settingsPath = Path.Combine(root, "settings.json");
@@ -394,6 +545,20 @@ try
     var loaded = SettingsStore.Load(settingsPath);
     Check(!loaded.DarkTheme && loaded.EncryptionDefaultOn && !loaded.RegistryBackupDefault,
         "settings round-trip (registry default OFF)");
+    var fresh = new AppSettings();
+    Check(fresh.EncryptionDefaultOn && !fresh.IncludeCacheDefault && fresh.AutoSelectBackupDrive &&
+          !fresh.RegistryBackupDefault && fresh.LiveBackupDefault,
+        "fresh-install defaults: encryption ON, cache OFF, auto-drive ON, registry OFF, live backup ON");
+    // A v0.1.0 settings file (no auto-drive fields) must keep the user's saved
+    // encryption/cache choices — never silently flipped by the update.
+    var oldSettingsPath = Path.Combine(root, "settings-v010.json");
+    File.WriteAllText(oldSettingsPath,
+        "{\"defaultBackupFolder\":\"C:\\\\Users\\\\Test\\\\Downloads\"," +
+        "\"encryptionDefaultOn\":false,\"includeCacheDefault\":true}");
+    var upgraded = SettingsStore.Load(oldSettingsPath);
+    Check(!upgraded.EncryptionDefaultOn && upgraded.IncludeCacheDefault &&
+          upgraded.AutoSelectBackupDrive && !upgraded.BackupDestinationUserChosen,
+        "v0.1.0 saved choices preserved; new auto-drive default ON");
     var history = new HistoryStore(Path.Combine(root, "history.json"));
     history.AddOrUpdate(new HistoryEntry { PackagePath = pkgAll, ProfileCount = 100, Verified = true });
     history.SetVerified(pkgAll, false);
@@ -416,3 +581,23 @@ finally
 
 Console.WriteLine($"\nRESULT: {passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;
+
+/// <summary>Test double for the Windows VSS provider (real VSS needs Windows + admin).</summary>
+sealed class FakeSnapshot : IBackupSnapshot
+{
+    public FakeSnapshot(string snapshotUserDataPath) => SnapshotUserDataPath = snapshotUserDataPath;
+    public string SnapshotUserDataPath { get; }
+    public string Description => "fake snapshot (tests)";
+    public bool Disposed { get; private set; }
+    public void Dispose() => Disposed = true;
+}
+
+sealed class FakeSnapshotProvider : ISnapshotProvider
+{
+    private readonly IBackupSnapshot? _snapshot;
+    public FakeSnapshotProvider(IBackupSnapshot? snapshot) => _snapshot = snapshot;
+    public Task<SnapshotAttempt> TryCreateAsync(string userDataPath, CancellationToken ct = default) =>
+        Task.FromResult(_snapshot != null
+            ? SnapshotAttempt.Ok(_snapshot)
+            : SnapshotAttempt.Fail("fake VSS unavailable (tests)"));
+}
