@@ -964,6 +964,112 @@ finally
     try { Directory.Delete(root, recursive: true); } catch { }
 }
 
+
+    // ---------- v0.1.4: login transfer help (honest DPAPI guidance) ----------
+    Section("v0.1.4: login transfer help text");
+    Check(LoginTransferHelp.PasswordManagerSettingsUrl == "chrome://password-manager/settings",
+        "official Chrome password manager settings URL");
+    Check(LoginTransferHelp.FullText.Contains("DPAPI") &&
+          LoginTransferHelp.FullText.Contains("app-bound"),
+        "explains DPAPI + app-bound encryption lock to old Windows user");
+    Check(LoginTransferHelp.FullText.Contains("Export passwords") &&
+          LoginTransferHelp.FullText.Contains("Import passwords"),
+        "official Chrome CSV export/import steps included");
+    Check(LoginTransferHelp.FullText.Contains("PLAIN TEXT") &&
+          LoginTransferHelp.FullText.Contains("Delete it securely"),
+        "CSV plain-text danger + secure delete warning included");
+    Check(LoginTransferHelp.ShortExplanation.Contains("no data is lost") &&
+          LoginTransferHelp.ShortExplanation.Contains("open tabs are restored"),
+        "short text: no data loss, tabs restored, sign in once");
+    Check(!LoginTransferHelp.FullText.Contains("guarantee") &&
+          LoginTransferHelp.FullText.Contains("does not extract passwords"),
+        "no false promise; no password extraction/bypass");
+
+
+    // ---------- v0.1.4: bookmarks verification ----------
+    Section("v0.1.4: bookmarks counting + restore proof");
+    var nestedJson = """
+        {"roots":{
+          "bookmark_bar":{"type":"folder","children":[
+            {"type":"url","name":"A","url":"https://a.example"},
+            {"type":"folder","name":"F","children":[
+              {"type":"url","name":"B","url":"https://b.example"},
+              {"type":"folder","name":"G","children":[
+                {"type":"url","name":"C","url":"https://c.example"}]}]}]},
+          "other":{"type":"folder","children":[
+            {"type":"url","name":"D","url":"https://d.example"}]},
+          "synced":{"type":"folder","children":[]}}}
+        """;
+    var nested = BookmarksCounter.CountInJson(nestedJson);
+    Check(nested.Ok && nested.Count == 4, $"nested folders counted across roots (got {nested.Count})");
+    var corrupt = BookmarksCounter.CountInJson("{not json");
+    Check(corrupt.Count == 0 && corrupt.Error != null, "corrupt Bookmarks JSON = 0 + error, no crash");
+    var missing = BookmarksCounter.CountInProfileFolder(Path.Combine(root, "no-such-profile"));
+    Check(missing.Count == 0 && !missing.FilePresent, "missing Bookmarks file = 0, FilePresent false");
+
+    // Integration: one profile with 3 bookmarks, one (like owner's TNT) with no
+    // Bookmarks file at all — manifest + restore report must prove both.
+    var bmData = Path.Combine(root, "Bookmarks User Data");
+    Directory.CreateDirectory(Path.Combine(bmData, "Default"));
+    Directory.CreateDirectory(Path.Combine(bmData, "Profile 1"));
+    File.WriteAllText(Path.Combine(bmData, "Default", "Preferences"), "{\"profile\":{\"name\":\"HasBM\"}}");
+    File.WriteAllText(Path.Combine(bmData, "Profile 1", "Preferences"), "{\"profile\":{\"name\":\"TNT\"}}");
+    File.WriteAllText(Path.Combine(bmData, "Default", "Bookmarks"), """
+        {"roots":{"bookmark_bar":{"type":"folder","children":[
+          {"type":"url","name":"1","url":"https://1.example"},
+          {"type":"folder","name":"F","children":[
+            {"type":"url","name":"2","url":"https://2.example"}]}]},
+         "other":{"type":"folder","children":[
+          {"type":"url","name":"3","url":"https://3.example"}]}}}
+        """);
+    File.WriteAllText(Path.Combine(bmData, "Local State"),
+        "{\"profile\":{\"info_cache\":{\"Default\":{\"name\":\"HasBM\"},\"Profile 1\":{\"name\":\"TNT\"}},\"last_used\":\"Default\"}}");
+    var bmDetection = await ProfileDetector.DetectAsync(bmData);
+    var bmHealth = HealthChecker.CheckBeforeBackup(bmDetection,
+        new List<string> { "Default", "Profile 1" }, root,
+        encryptionOn: true, tempFolder: root, includeCache: false);
+    Check(bmHealth.Items.Any(i => i.Text.Contains("3 bookmark(s) will be backed up")),
+        "health check reports bookmark count per profile");
+    Check(bmHealth.Items.Any(i => i.Level == HealthLevel.Warning &&
+                                  i.Text.Contains("0 bookmarks") && i.Text.Contains("TNT")),
+        "health check warns 0 bookmarks when Bookmarks file missing (TNT case)");
+    var bmPkg = Path.Combine(root, "bookmarks.cpb");
+    var bmBackup = await BackupEngine.CreateBackupAsync(new BackupOptions
+    {
+        UserDataPath = bmData,
+        SelectedDirectories = new List<string> { "Default", "Profile 1" },
+        DestinationFile = bmPkg,
+        CheckChromeRunning = false,
+        ProfileMetadata = bmDetection.Profiles.ToDictionary(
+            p => p.DirectoryName, StringComparer.OrdinalIgnoreCase),
+    });
+    Check(bmBackup.Success && bmBackup.Warnings.Any(w => w.Contains("0 bookmarks")),
+        "backup warns 0 bookmarks for missing-Bookmarks profile");
+    using (var handle = await PackageIO.OpenAsync(bmPkg, null))
+    {
+        Check(handle.Manifest.Profiles.First(p => p.DirectoryName == "Default").BookmarkCount == 3,
+            "manifest stores bookmark count 3");
+        Check(handle.Manifest.Profiles.First(p => p.DirectoryName == "Profile 1").BookmarkCount == 0,
+            "manifest stores bookmark count 0 for TNT-like profile");
+    }
+    var bmDest = Path.Combine(root, "Bookmarks Restore Dest");
+    var bmRestore = await RestoreEngine.RestoreAsync(new RestoreOptions
+    {
+        PackagePath = bmPkg,
+        DestinationUserDataPath = bmDest,
+        SelectedDirectories = new List<string> { "Default", "Profile 1" },
+        CheckChromeRunning = false,
+    });
+    Check(bmRestore.Success &&
+          bmRestore.RestoredBookmarkCounts.GetValueOrDefault("Default") == 3 &&
+          bmRestore.RestoredBookmarkCounts.GetValueOrDefault("Profile 1") == 0,
+        "restore recounts bookmarks per restored profile");
+    Check(bmRestore.BookmarkSummary.Any(l => l.Contains("3 bookmark(s) restored")) &&
+          bmRestore.BookmarkSummary.Any(l => l.Contains("0 bookmarks (none in backup")),
+        "restore summary distinguishes restored vs none-in-backup");
+    Check(bmRestore.LogText.Contains("Ctrl+Shift+B"),
+        "restore log carries bookmarks visibility note");
+
 Console.WriteLine($"\nRESULT: {passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;
 
