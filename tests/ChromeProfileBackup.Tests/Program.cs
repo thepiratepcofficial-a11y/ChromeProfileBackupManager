@@ -306,7 +306,7 @@ try
     Check(afterOverwriteRegs.Count == 4 && afterOverwriteRegs["Profile 1"].Name == "Person 1",
         "overwrite updates registration, still no duplicates");
 
-    // ---------- Restore AddAsNew remapping (v0.1.2): merge beside existing profiles ----------
+    // ---------- Restore AddAsNew remapping (v0.1.3): merge beside existing profiles ----------
     Section("Restore AddAsNew: Default + Profile 1 into a PC that already has both");
 
     // Allocation: next after destination max, gaps not reused, registrations count,
@@ -513,9 +513,17 @@ try
     Check(restoreRemap.Success && restoreRemap.RestoredDirectoryMap["Default"] == "Profile 1",
         $"remap restore lands in Profile 1 ({string.Join("; ", restoreRemap.Errors)})");
     var remappedPrefs = File.ReadAllText(Path.Combine(remapDest, "Profile 1", "Preferences"));
-    Check(remappedPrefs.Contains(Path.Combine(remapDest, "Profile 1")) &&
-          !remappedPrefs.Contains(remapProfile),
+    // Parse the JSON value: on Windows the raw file holds the path JSON-escaped
+    // (C:\\Users\\...), so a plain substring check against the single-backslash
+    // path fails there even when the rewrite worked. The parsed value is the truth.
+    var remappedDownloadDir = JsonNode.Parse(remappedPrefs)?["download"]?["default_directory"]
+        ?.GetValue<string>();
+    Check(remappedDownloadDir == Path.Combine(remapDest, "Profile 1", "Downloads"),
         "Preferences absolute old-folder path rewritten to new folder");
+    var remappedSecure = File.ReadAllText(Path.Combine(remapDest, "Profile 1", "Secure Preferences"));
+    Check(remappedSecure.Contains(Path.Combine(remapDest, "Profile 1").Replace("\\", "/")) &&
+          !remappedSecure.Contains(remapProfile.Replace("\\", "/")),
+        "Secure Preferences forward-slash path rewritten to new folder");
     Check(File.Exists(Path.Combine(remapDest, "Default", "ONLY-IN-EXISTING.txt")),
         "remap: existing Default untouched");
     var remapRegs = LocalStateService.ReadRegistrations(Path.Combine(remapDest, "Local State"));
@@ -781,6 +789,166 @@ try
     history.SetVerified(pkgAll, false);
     var history2 = new HistoryStore(Path.Combine(root, "history.json"));
     Check(history2.Entries.Count == 1 && history2.Entries[0].Verified == false, "history persists");
+
+
+    // ---------- v0.1.3 hardening ----------
+    Section("v0.1.3: Windows username path remapping (runs on Linux too)");
+    {
+        // Source PC: C:\Users\Isaac PC (space in username). Destination: C:\Users\Ahmed.
+        var mappings = PathRemapper.BuildMappings(
+            @"C:\Users\Isaac PC\AppData\Local\Google\Chrome\User Data", "Default",
+            @"C:\Users\Ahmed\AppData\Local\Google\Chrome\User Data", "Profile 2");
+        Check(mappings.Count == 3, "mappings: profile folder + User Data + user root");
+        Check(PathRemapper.UserProfileRootOf(
+                @"C:\Users\Isaac PC\AppData\Local\Google\Chrome\User Data") == @"C:\Users\Isaac PC",
+            "user root derived, space in username kept");
+        Check(PathRemapper.UserNameOf(
+                @"C:\Users\Isaac PC\AppData\Local\Google\Chrome\User Data") == "Isaac PC",
+            "username derived");
+
+        // JSON-escaped spelling (what Preferences actually contains on Windows).
+        var json = "{\"download\":{\"default_directory\":\"" +
+                   @"C:\\Users\\Isaac PC\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Downloads" +
+                   "\"},\"other\":\"" + @"C:\\Users\\Isaac PC\\Documents" + "\"}";
+        var (rewrittenJson, jsonCount) = PathRemapper.RewriteText(json, mappings);
+        var parsedDir = JsonNode.Parse(rewrittenJson)?["download"]?["default_directory"]?.GetValue<string>();
+        Check(parsedDir == @"C:\Users\Ahmed\AppData\Local\Google\Chrome\User Data\Profile 2\Downloads",
+            "JSON-escaped path rewritten to new username + remapped folder");
+        Check(JsonNode.Parse(rewrittenJson)?["other"]?.GetValue<string>() == @"C:\Users\Ahmed\Documents",
+            "user-root path outside Chrome rewritten to new username");
+        Check(jsonCount == 2, $"both references counted (got {jsonCount})");
+
+        // Plain + forward-slash spellings.
+        var plain = @"path=C:\Users\Isaac PC\AppData\Local\Google\Chrome\User Data\Default\Bookmarks";
+        var (rewrittenPlain, _) = PathRemapper.RewriteText(plain, mappings);
+        Check(rewrittenPlain.Contains(@"C:\Users\Ahmed\AppData\Local\Google\Chrome\User Data\Profile 2\Bookmarks"),
+            "plain backslash path rewritten");
+        var fwd = "path=C:/Users/Isaac PC/AppData/Local/Google/Chrome/User Data/Default/Extensions";
+        var (rewrittenFwd, _) = PathRemapper.RewriteText(fwd, mappings);
+        Check(rewrittenFwd.Contains("C:/Users/Ahmed/AppData/Local/Google/Chrome/User Data/Profile 2/Extensions"),
+            "forward-slash path rewritten keeping forward slashes");
+
+        // Boundary: "Profile 1" mapping must not rewrite inside "Profile 12".
+        var boundaryMappings = PathRemapper.BuildMappings(
+            @"C:\Users\Isaac PC\AppData\Local\Google\Chrome\User Data", "Profile 1",
+            @"C:\Users\Ahmed\AppData\Local\Google\Chrome\User Data", "Profile 5");
+        var boundary = @"C:\Users\Isaac PC\AppData\Local\Google\Chrome\User Data\Profile 12\Preferences";
+        var (rewrittenBoundary, _) = PathRemapper.RewriteText(boundary, boundaryMappings);
+        Check(rewrittenBoundary.Contains(@"\Profile 12\Preferences") &&
+              !rewrittenBoundary.Contains(@"\Profile 52"),
+            "boundary: Profile 1 mapping does not corrupt Profile 12");
+    }
+
+    Section("v0.1.3: backup filename collision never overwrites");
+    {
+        var collisionFile = Path.Combine(root, "Chrome_Backup_2027_01_01.cpb");
+        File.WriteAllText(collisionFile, "old backup - do not touch");
+        var resolved = BackupEngine.ResolveDestinationFile(collisionFile);
+        Check(resolved != collisionFile && !File.Exists(resolved) &&
+              File.ReadAllText(collisionFile) == "old backup - do not touch",
+            "existing backup kept, new time-suffixed name chosen");
+        var freeName = Path.Combine(root, "brand-new.cpb");
+        Check(BackupEngine.ResolveDestinationFile(freeName) == freeName,
+            "free name returned unchanged");
+
+        // End-to-end: backing up onto an existing file renames instead of overwriting.
+        var collisionBackup = await BackupEngine.CreateBackupAsync(new BackupOptions
+        {
+            UserDataPath = userData,
+            SelectedDirectories = new[] { "Default" },
+            DestinationFile = collisionFile,
+            VerifyAfter = VerifyMode.None,
+            CheckChromeRunning = false,
+        });
+        Check(collisionBackup.Success && collisionBackup.DestinationRenamed &&
+              collisionBackup.PackagePath != collisionFile &&
+              File.ReadAllText(collisionFile) == "old backup - do not touch" &&
+              File.Exists(collisionBackup.PackagePath),
+            "backup onto existing file auto-renames, old backup untouched");
+        Check(!string.IsNullOrEmpty(collisionBackup.BackupId), "backup carries a BackupId");
+    }
+
+    Section("v0.1.3: duplicate + stale detection");
+    {
+        var dupDest = Path.Combine(root, "DupDest", "User Data");
+        Directory.CreateDirectory(Path.Combine(dupDest, "Profile 9"));
+        File.WriteAllText(Path.Combine(dupDest, "Profile 9", "Preferences"), "{}");
+        File.WriteAllText(Path.Combine(dupDest, "Local State"), new JsonObject
+        {
+            ["profile"] = new JsonObject
+            {
+                ["info_cache"] = new JsonObject
+                {
+                    ["Profile 9"] = new JsonObject
+                        { ["name"] = "Someone Else", ["user_name"] = "person0@example.com" },
+                    ["Profile 10"] = new JsonObject
+                        { ["name"] = "Person 1", ["user_name"] = "other@example.com" },
+                    ["Profile 77"] = new JsonObject
+                        { ["name"] = "Ghost", ["user_name"] = "ghost@example.com" },
+                },
+                ["last_used"] = "Profile 9",
+            },
+        }.ToJsonString());
+        using var dupHandle = await PackageIO.OpenAsync(pkgAll, null, root);
+        var duplicates = RestoreEngine.FindDuplicates(
+            dupHandle.Manifest, new[] { "Default", "Profile 1", "Profile 2" }, dupDest);
+        Check(duplicates.Count == 2 &&
+              duplicates.Any(d => d.DirectoryName == "Default" && d.Reason.Contains("same account")) &&
+              duplicates.Any(d => d.DirectoryName == "Profile 1" && d.Reason.Contains("same profile name")),
+            "duplicate account + duplicate name both detected");
+        var stale = RestoreEngine.FindStaleRegistrations(dupDest);
+        Check(stale.Count == 2 && stale.Any(x => x.StartsWith("Profile 77")) &&
+              stale.Any(x => x.StartsWith("Profile 10")),
+            "stale registrations (missing folders) reported, existing folder not flagged");
+    }
+
+    Section("v0.1.3: corrupt destination Local State + undo restore");
+    {
+        var undoDest = Path.Combine(root, "UndoDest", "User Data");
+        Directory.CreateDirectory(Path.Combine(undoDest, "Default"));
+        File.WriteAllText(Path.Combine(undoDest, "Default", "ONLY-IN-EXISTING.txt"), "keep me");
+        File.WriteAllText(Path.Combine(undoDest, "Default", "Preferences"), "{\"profile\":{\"name\":\"Existing\"}}");
+        File.WriteAllText(Path.Combine(undoDest, "Local State"), "this is { not json !!!");
+        var recordPath = Path.Combine(root, "last-restore.json");
+        var restoreUndo = await RestoreEngine.RestoreAsync(new RestoreOptions
+        {
+            PackagePath = pkgRemap,
+            DestinationUserDataPath = undoDest,
+            SelectedDirectories = new[] { "Default" },
+            ConflictDecisions = new Dictionary<string, ConflictAction>
+                { ["Default"] = ConflictAction.AddAsNew },
+            CheckChromeRunning = false,
+            TempFolder = root,
+            LastRestoreRecordPath = recordPath,
+        });
+        Check(restoreUndo.Success, $"restore over corrupt Local State succeeds ({string.Join("; ", restoreUndo.Errors)})");
+        Check(Directory.GetFiles(undoDest, "Local State.corrupt-*").Length == 1,
+            "corrupt Local State kept aside as .corrupt-<time>");
+        Check(restoreUndo.LocalStateAction.Contains("CORRUPT"),
+            "corrupt Local State clearly reported");
+        Check(restoreUndo.UndoAvailable && File.Exists(recordPath), "undo record saved");
+        Check(Directory.Exists(Path.Combine(undoDest, "Profile 1")), "restored profile added beside existing");
+
+        var undo = RestoreEngine.UndoLastRestore(recordPath, checkChromeRunning: false);
+        Check(undo.Success, $"undo succeeds ({string.Join("; ", undo.Errors)})");
+        Check(!Directory.Exists(Path.Combine(undoDest, "Profile 1")),
+            "undo removes the profile the restore added");
+        Check(File.Exists(Path.Combine(undoDest, "Default", "ONLY-IN-EXISTING.txt")),
+            "undo leaves the pre-existing profile untouched");
+        Check(File.ReadAllText(Path.Combine(undoDest, "Local State")) == "this is { not json !!!",
+            "undo puts back the previous Local State exactly");
+        Check(!File.Exists(recordPath), "undo record cleared (cannot undo twice)");
+        var undoAgain = RestoreEngine.UndoLastRestore(recordPath, checkChromeRunning: false);
+        Check(!undoAgain.Success, "second undo refused cleanly");
+    }
+
+    Section("v0.1.3: history missing marker");
+    {
+        var entry = new HistoryEntry { PackagePath = Path.Combine(root, "moved-away.cpb") };
+        Check(entry.IsMissing, "history entry for moved file marked missing");
+        var present = new HistoryEntry { PackagePath = pkgAll };
+        Check(!present.IsMissing, "history entry for existing file not missing");
+    }
 
     // Temp decrypted files must not linger.
     var leftovers = Directory.GetFiles(root, "cpb-decrypted-*.zip");
