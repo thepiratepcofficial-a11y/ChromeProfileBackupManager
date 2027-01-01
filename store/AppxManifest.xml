@@ -79,5 +79,9 @@
 
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />
+    <!-- Required by desktop6 FileSystem/RegistryWriteVirtualization=disabled:
+         restore must write the user's real Chrome User Data folder and the
+         optional registry import the real registry, not package copies. -->
+    <rescap:Capability Name="unvirtualizedResources" />
   </Capabilities>
 </Package>
