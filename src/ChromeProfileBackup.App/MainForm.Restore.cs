@@ -244,8 +244,7 @@ public sealed partial class MainForm
                 string.Join("\r\n", _restoreManifest.Profiles.Select(p =>
                     $"  {p.DirectoryName} — {p.DisplayName} ({p.UserName}) — {FormatHelpers.Bytes(p.SizeBytes)}" +
                     (p.BookmarkCount is int bc
-                        ? bc > 0 ? $" — {bc} bookmark(s) in backup"
-                                 : " — 0 bookmarks in backup (none on source PC)"
+                        ? $" — {bc} local + {p.AccountBookmarkCount ?? 0} account bookmark(s) in backup"
                         : "")));
 
             _history.AddOrUpdate(new HistoryEntry
@@ -621,6 +620,10 @@ public sealed partial class MainForm
                 caption += bookmarkCount > 0
                     ? $"   •   {bookmarkCount} bookmark(s) restored"
                     : "   •   0 bookmarks (none in backup)";
+            if (report.MergedAccountBookmarkCounts.TryGetValue(dir, out var mergedCount) &&
+                mergedCount > 0)
+                caption += $"   •   {mergedCount} account bookmark(s) merged — " +
+                           "bookmarks now show without login";
             var label = MakeWrapLabel(caption, 10.5f);
             label.Anchor = AnchorStyles.Left | AnchorStyles.Right;
             label.Margin = new Padding(2, 8, 8, 8);
