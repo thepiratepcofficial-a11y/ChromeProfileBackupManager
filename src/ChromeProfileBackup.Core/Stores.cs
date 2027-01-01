@@ -7,11 +7,17 @@ namespace ChromeProfileBackup.Core;
 public sealed class AppSettings
 {
     public string DefaultBackupFolder { get; set; } = "";
+    /// <summary>Auto-select an external drive / other partition for new backups (owner request).
+    /// A destination the user explicitly browsed/typed is never overridden.</summary>
+    public bool AutoSelectBackupDrive { get; set; } = true;
+    public bool BackupDestinationIsAuto { get; set; } = false;       // current folder came from auto-select
+    public bool BackupDestinationUserChosen { get; set; } = false;   // user picked it: hands off
     public string DefaultRestoreUserDataPath { get; set; } = "";
     public string CustomUserDataPath { get; set; } = "";       // empty = auto-detect default Chrome path
     public bool EncryptionDefaultOn { get; set; } = true;
     public bool IncludeCacheDefault { get; set; } = false;
     public bool RegistryBackupDefault { get; set; } = false;   // optional module, default OFF (owner decision)
+    public bool LiveBackupDefault { get; set; } = true;        // Chrome can stay open (VSS snapshot)
     public CompressionChoice Compression { get; set; } = CompressionChoice.Optimal;
     public VerifyMode VerifyAfterBackup { get; set; } = VerifyMode.Quick;
     public string TempFolder { get; set; } = "";

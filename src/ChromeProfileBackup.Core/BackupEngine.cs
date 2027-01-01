@@ -9,8 +9,10 @@ namespace ChromeProfileBackup.Core;
 /// <summary>
 /// Creates one .cpb backup package from selected Chrome profiles.
 /// Streaming throughout (1 MiB buffers): profile size does not affect RAM use.
-/// Original Chrome data is only ever read, never modified. Chrome is never killed —
-/// if it is running, backup refuses to start and tells the user to close it.
+/// Original Chrome data is only ever read, never modified. Chrome is never killed:
+/// Closed-Chrome mode refuses while Chrome runs; Live mode copies from a Volume
+/// Shadow Copy snapshot (preferred) or, only with explicit user confirmation,
+/// a shared-read copy with lock retries.
 /// Files that cannot be read are collected as errors and the package is marked
 /// incomplete in its manifest — nothing is silently skipped.
 /// </summary>
@@ -26,6 +28,7 @@ public static class BackupEngine
         var stopwatch = Stopwatch.StartNew();
         string? tempZip = null;
         bool destinationTouched = false;
+        IBackupSnapshot? snapshot = null;
 
         try
         {
@@ -34,25 +37,71 @@ public static class BackupEngine
                 throw new DirectoryNotFoundException(
                     $"Chrome User Data folder not found: {options.UserDataPath}. " +
                     "Is Google Chrome installed for this Windows user?");
-            var localStatePath = Path.Combine(options.UserDataPath, "Local State");
+            if (options.SelectedDirectories.Count == 0)
+                throw new InvalidOperationException("No profiles selected. Select at least one profile to back up.");
+            if (options.Mode == BackupMode.ClosedChrome &&
+                options.CheckChromeRunning && ProfileDetector.IsChromeRunning())
+                throw new InvalidOperationException(
+                    "Google Chrome is running and Closed-Chrome backup is selected. Close all Chrome " +
+                    "windows first, or switch to Live backup (Chrome can stay open). " +
+                    "(This app never closes Chrome for you, so no unsaved browser data is lost.)");
+
+            // ---- Resolve where files are read from (live snapshot vs real folder) ----
+            string readRoot = options.UserDataPath;
+            report.BackupMode = BackupModes.ClosedChrome;
+            if (options.Mode == BackupMode.Live)
+            {
+                SnapshotAttempt? attempt = null;
+                if (options.SnapshotProvider != null)
+                {
+                    log.Line("Live backup: creating Volume Shadow Copy snapshot of the User Data volume…");
+                    attempt = await options.SnapshotProvider
+                        .TryCreateAsync(options.UserDataPath, ct).ConfigureAwait(false);
+                }
+                if (attempt?.Success == true)
+                {
+                    snapshot = attempt.Snapshot;
+                    readRoot = snapshot!.SnapshotUserDataPath;
+                    report.BackupMode = BackupModes.LiveVss;
+                    log.Line($"Snapshot ready ({snapshot.Description}). Copying from the snapshot; " +
+                             "Chrome can keep running.");
+                }
+                else if (options.AllowSharedCopyFallback)
+                {
+                    report.BackupMode = BackupModes.LiveSharedCopy;
+                    var why = attempt?.Error ?? "snapshot not available";
+                    var warning =
+                        $"Live backup WITHOUT snapshot ({why}): using shared-read copy while Chrome runs. " +
+                        "Very recent history/tabs may be missing and a database could be inconsistent. " +
+                        "SQLite -wal/-shm/-journal sidecars are copied with their databases; unreadable " +
+                        "files are listed as errors, never silently skipped.";
+                    report.Warnings.Add(warning);
+                    log.Line("WARNING: " + warning);
+                }
+                else
+                {
+                    throw new InvalidOperationException(
+                        "Live backup snapshot could not be created" +
+                        (attempt?.Error != null ? $": {attempt.Error}" : " (no snapshot provider)") +
+                        ". Nothing was backed up. You can retry, approve the admin (UAC) prompt, " +
+                        "confirm the shared-read fallback, or close Chrome and use Closed-Chrome backup.");
+                }
+            }
+
+            var localStatePath = Path.Combine(readRoot, "Local State");
             if (!File.Exists(localStatePath))
                 throw new FileNotFoundException(
                     "Local State file is missing from the Chrome User Data folder. " +
                     "Without it profiles cannot be registered on restore, so backup cannot continue.", localStatePath);
             // Mandatory + must be parseable, otherwise the backup would be unrestorable.
-            _ = LocalStateService.ReadRegistrations(localStatePath);
-            if (options.SelectedDirectories.Count == 0)
-                throw new InvalidOperationException("No profiles selected. Select at least one profile to back up.");
-            if (options.CheckChromeRunning && ProfileDetector.IsChromeRunning())
-                throw new InvalidOperationException(
-                    "Google Chrome is running. Close all Chrome windows first, then start the backup. " +
-                    "(This app never closes Chrome for you, so no unsaved browser data is lost.)");
+            // Shared-read: in live mode Chrome may hold the file open.
+            _ = LocalStateService.ReadRegistrations(LiveCopy.ReadAllBytesShared(localStatePath));
 
             var destDir = Path.GetDirectoryName(Path.GetFullPath(options.DestinationFile))!;
             Directory.CreateDirectory(destDir);
 
             // ---- Enumerate exactly what will be backed up ----
-            log.Line($"Backup started. Source: {options.UserDataPath}");
+            log.Line($"Backup started. Source: {options.UserDataPath} (mode: {report.BackupMode})");
             log.Line($"Selected profiles ({options.SelectedDirectories.Count}): {string.Join(", ", options.SelectedDirectories)}");
             log.Line($"Cache folders: {(options.IncludeCache ? "INCLUDED" : "excluded (regenerable, saves space)")}");
             log.Line($"Encryption: {(string.IsNullOrEmpty(options.Password) ? "OFF — package contains sensitive profile data in plain form!" : "AES-256 ON")}");
@@ -68,7 +117,7 @@ public static class BackupEngine
             // Helpful top-level files when present (Chrome version marker / first-run flag).
             foreach (var extra in new[] { "Last Version", "First Run" })
             {
-                var p = Path.Combine(options.UserDataPath, extra);
+                var p = Path.Combine(readRoot, extra);
                 if (File.Exists(p))
                 {
                     var fi = new FileInfo(p);
@@ -79,7 +128,7 @@ public static class BackupEngine
             foreach (var dirName in options.SelectedDirectories)
             {
                 ct.ThrowIfCancellationRequested();
-                var profilePath = Path.Combine(options.UserDataPath, dirName);
+                var profilePath = Path.Combine(readRoot, dirName);
                 if (!Directory.Exists(profilePath))
                 {
                     report.Errors.Add($"Profile folder missing, NOT backed up: {dirName}");
@@ -181,6 +230,7 @@ public static class BackupEngine
                 SourceMachineName = Environment.MachineName,
                 SourceChromeVersion = options.SourceChromeVersion ?? "",
                 Encrypted = encrypt,
+                BackupMode = report.BackupMode,
                 IncludeCache = options.IncludeCache,
                 Profiles = manifestProfiles,
                 Registry = options.RegistryFiles
@@ -209,9 +259,9 @@ public static class BackupEngine
                         var entry = zip.CreateEntry(file.EntryPath, level);
                         entry.LastWriteTime = new DateTimeOffset(file.LastWriteUtc, TimeSpan.Zero);
                         using var sha = SHA256.Create();
-                        await using var source = new FileStream(file.SourcePath, FileMode.Open, FileAccess.Read,
-                            FileShare.ReadWrite | FileShare.Delete, 1024 * 1024,
-                            FileOptions.Asynchronous | FileOptions.SequentialScan);
+                        long copiedBytes = 0;
+                        await using var source = await LiveCopy
+                            .OpenReadWithRetryAsync(file.SourcePath, ct).ConfigureAwait(false);
                         await using var entryStream = entry.Open();
                         int read;
                         while ((read = await source.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
@@ -219,12 +269,13 @@ public static class BackupEngine
                             sha.TransformBlock(buffer, 0, read, null, 0);
                             await entryStream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                             bytesDone += read;
+                            copiedBytes += read;
                         }
                         sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
                         manifest.Files.Add(new ManifestFile
                         {
                             EntryPath = file.EntryPath,
-                            Size = file.Size,
+                            Size = copiedBytes,
                             Sha256 = Convert.ToHexString(sha.Hash!).ToLowerInvariant(),
                             ProfileDirectory = file.ProfileDirectory,
                         });
@@ -326,6 +377,11 @@ public static class BackupEngine
         }
         finally
         {
+            if (snapshot != null)
+            {
+                try { snapshot.Dispose(); log.Line("Volume Shadow Copy snapshot deleted."); }
+                catch (Exception ex) { log.Line("WARNING: could not delete snapshot: " + ex.Message); }
+            }
             if (tempZip != null) { try { File.Delete(tempZip); } catch { } }
             stopwatch.Stop();
             report.Duration = stopwatch.Elapsed;

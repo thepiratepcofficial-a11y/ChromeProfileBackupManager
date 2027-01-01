@@ -53,8 +53,9 @@ public static class RestoreEngine
                 throw new InvalidOperationException("No profiles selected to restore.");
             if (options.CheckChromeRunning && ProfileDetector.IsChromeRunning())
                 throw new InvalidOperationException(
-                    "Google Chrome is running. Close all Chrome windows first, then restore. " +
-                    "(This app never closes Chrome for you.)");
+                    "Google Chrome is running. Restore needs Chrome closed: Chrome locks profile " +
+                    "files and would overwrite restored data with its in-memory state when it exits. " +
+                    "Close all Chrome windows first, then restore. (This app never closes Chrome for you.)");
 
             log.Line($"Restore started. Package: {options.PackagePath}");
             log.Line($"Destination User Data: {options.DestinationUserDataPath}");

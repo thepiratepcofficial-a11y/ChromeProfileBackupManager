@@ -5,7 +5,7 @@ public static class AppInfo
 {
     public const string Name = "Chrome Profile Backup & Restore Manager";
     public const string ShortName = "ChromeProfileBackup";
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
     public const string PackageExtension = ".cpb";
     public const int PackageFormatVersion = 1;
 }
@@ -108,6 +108,9 @@ public sealed class BackupManifest
     public string SourceMachineName { get; set; } = "";
     public string SourceChromeVersion { get; set; } = "";   // for version-compatibility warnings
     public bool Encrypted { get; set; }
+    /// <summary>closed-chrome | live-vss | live-shared-copy (see BackupModes).
+    /// Packages from v0.1.0 have no field and were always closed-Chrome.</summary>
+    public string BackupMode { get; set; } = BackupModes.ClosedChrome;
     public bool IncludeCache { get; set; }
     public bool Complete { get; set; } = true;         // false when some files could not be read
     public List<ManifestProfile> Profiles { get; set; } = new();
@@ -136,6 +139,13 @@ public sealed class BackupOptions
     public CompressionChoice Compression { get; init; } = CompressionChoice.Optimal;
     public VerifyMode VerifyAfter { get; init; } = VerifyMode.Quick;
     public bool CheckChromeRunning { get; init; } = true;
+    /// <summary>Live = Chrome may stay open (VSS snapshot preferred); ClosedChrome = refuse while Chrome runs.</summary>
+    public BackupMode Mode { get; init; } = BackupMode.ClosedChrome;
+    /// <summary>Snapshot provider for live mode (Windows VSS in the app layer). Null = no snapshot available.</summary>
+    public ISnapshotProvider? SnapshotProvider { get; init; }
+    /// <summary>Only set after explicit user confirmation: if the snapshot fails/unavailable,
+    /// fall back to shared-read copy (recent data may be missing / a database may be inconsistent).</summary>
+    public bool AllowSharedCopyFallback { get; init; }
     public string? TempFolder { get; init; }
     public string? LogFilePath { get; init; }
     public IReadOnlyList<RegistryFileToInclude> RegistryFiles { get; init; } = Array.Empty<RegistryFileToInclude>();
@@ -156,6 +166,7 @@ public sealed class BackupReport
     public long BytesBackedUp { get; set; }
     public bool Verified { get; set; }
     public string VerifyDetail { get; set; } = "";
+    public string BackupMode { get; set; } = BackupModes.ClosedChrome;
     public List<string> Errors { get; } = new();
     public List<string> Warnings { get; } = new();
     public string LogText { get; set; } = "";

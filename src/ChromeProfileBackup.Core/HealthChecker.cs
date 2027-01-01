@@ -14,7 +14,8 @@ public static class HealthChecker
         string destinationFolder,
         bool encryptionOn,
         string? tempFolder,
-        bool includeCache)
+        bool includeCache,
+        BackupMode mode = BackupMode.ClosedChrome)
     {
         var report = new HealthReport();
         void Add(HealthLevel level, string text) => report.Items.Add(new HealthItem { Level = level, Text = text });
@@ -34,11 +35,20 @@ public static class HealthChecker
         else
             Add(HealthLevel.Ok, "Local State file present and readable (mandatory profile registration data).");
 
-        if (detection.ChromeRunning)
-            Add(HealthLevel.Error, "Google Chrome is running. Close all Chrome windows before backup " +
-                                   "(this app never closes Chrome for you).");
+        if (detection.ChromeRunning && mode == BackupMode.ClosedChrome)
+            Add(HealthLevel.Error, "Google Chrome is running and Closed-Chrome backup is selected. " +
+                                   "Close all Chrome windows, or switch to Live backup (Chrome can stay open). " +
+                                   "This app never closes Chrome for you.");
+        else if (detection.ChromeRunning)
+            Add(HealthLevel.Warning,
+                "Google Chrome is running — Live backup selected, so Chrome can stay open. A Windows " +
+                "Volume Shadow Copy snapshot will be taken (one admin/UAC prompt) and files copied from " +
+                "the snapshot, point-in-time consistent. If the snapshot is unavailable you will be " +
+                "asked before any shared-read fallback copy.");
         else
-            Add(HealthLevel.Ok, "Chrome is closed — profile files are consistent for backup.");
+            Add(HealthLevel.Ok, mode == BackupMode.Live
+                ? "Chrome is closed — live snapshot backup will still work and is fully consistent."
+                : "Chrome is closed — profile files are consistent for backup.");
 
         if (selectedDirectories.Count == 0)
         {
@@ -79,13 +89,23 @@ public static class HealthChecker
             $"Selected data size: about {FormatHelpers.Bytes(total)}" +
             (includeCache ? " (cache included)." : " including cache; cache is excluded from the package, so the backup will be smaller."));
 
+        string destRoot = DriveSelector.RootOfPath(destinationFolder) ?? destinationFolder;
         long freeDest = PackageIO.FreeSpaceBytes(destinationFolder);
-        if (freeDest < total / 2)
+        Add(HealthLevel.Ok,
+            $"Destination drive: {DriveSelector.DisplayRoot(destRoot)} — {FormatHelpers.Bytes(freeDest)} free " +
+            $"({destinationFolder}).");
+        if (DriveSelector.IsSameDrive(destinationFolder, detection.UserDataPath))
             Add(HealthLevel.Warning,
-                $"Destination free space is {FormatHelpers.Bytes(freeDest)} for about {FormatHelpers.Bytes(total)} of profile data. " +
-                "Compression may still make it fit, but a larger destination is safer.");
+                "Destination is on the SAME drive as Chrome User Data / Windows. If Windows is " +
+                "reinstalled or this drive fails, the backup can be lost with it. An external drive " +
+                "or another partition is strongly recommended (use \"Auto-select best drive\").");
+        if (freeDest < total / 2)
+            Add(HealthLevel.Error,
+                $"Not enough destination free space: {FormatHelpers.Bytes(freeDest)} free on " +
+                $"{DriveSelector.DisplayRoot(destRoot)} for about {FormatHelpers.Bytes(total)} of profile data. " +
+                "Choose a bigger destination (external drive / other partition) or select fewer profiles.");
         else
-            Add(HealthLevel.Ok, $"Destination free space: {FormatHelpers.Bytes(freeDest)}.");
+            Add(HealthLevel.Ok, $"Destination free space is enough: {FormatHelpers.Bytes(freeDest)}.");
 
         if (encryptionOn)
         {
