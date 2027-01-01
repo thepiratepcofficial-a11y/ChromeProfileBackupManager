@@ -1,4 +1,4 @@
-# User manual — Chrome Profile Backup & Restore Manager v0.1.1
+# User manual — Chrome Profile Backup & Restore Manager v0.1.2
 
 ## The one job this app is built for
 
@@ -96,11 +96,19 @@ picture when present, otherwise a coloured initial), name, directory
      policy keys are skipped unless separately ticked (managed settings
      warning); HKLM keys need "Run as administrator". Registry failure never
      fails the profile restore.
-5. If profile folders already exist at the destination you must choose:
-   **overwrite** them, **skip** them, or cancel. Nothing is overwritten
-   silently.
+5. If this PC already has profiles with the same folder names as the backup
+   (very common — e.g. both PCs have `Default` and `Profile 1`), a dialog
+   asks what to do. **Add as new profiles (recommended, pre-selected):**
+   existing profiles stay exactly as they are, restored profiles are added
+   beside them in the next free `Profile N` folders with their original
+   names — both appear in Chrome's profile picker. The dialog previews the
+   exact mapping (e.g. `Default → Profile 2`). The alternatives are
+   **Overwrite existing** (⚠ replaces this PC's profiles; safety backup
+   first if ticked) and **Skip existing** (those backup profiles are not
+   restored). Nothing is overwritten silently, and Cancel restores nothing.
 6. **Start Restore.** Progress + a full restore report/log are shown,
-   including exactly what was done to `Local State`.
+   including the original → restored folder mapping for any profile added
+   as new, and exactly what was done to `Local State`.
 7. Open Chrome → profile icon (top-right) → your profiles should be listed
    with original names/avatars. Sign in to each Gmail account manually.
 

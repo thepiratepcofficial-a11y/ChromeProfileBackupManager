@@ -47,8 +47,19 @@ line each and a non-zero exit code on failure:
     manifest `backupMode` recorded for all three modes. Real VSS +
     elevation cannot be tested on Linux — owner PC test required.
 
-Latest local run (Linux VM, .NET 8 SDK): **84 passed, 0 failed** (v0.1.1;
-v0.1.0 was 66).
+13. Restore Add-as-new remapping (v0.1.2): allocation after destination max
+    (folders + registrations, gaps not reused, reserved names skipped only
+    when hit); backup `Default` + `Profile 1` restored into a destination
+    that already has both → existing folders/registrations/`last_used`/
+    `last_active_profiles`/`os_crypt` untouched, restored land in
+    `Profile 2` + `Profile 3` with original names/accounts, no duplicates,
+    `profiles_order` appended, safety backup holds `Local State` only;
+    mixed collision/non-collision keeps original dirs for the rest;
+    absolute old-folder paths in a remapped profile's `Preferences` are
+    rewritten to the new folder.
+
+Latest local run (Linux VM, .NET 8 SDK): **110 passed, 0 failed** (v0.1.2;
+v0.1.1 was 84, v0.1.0 was 66).
 The WinForms app also compile-checks on Linux via `EnableWindowsTargeting`,
 and the self-contained win-x64 publish was verified locally
 (single-file exe ≈ 72 MB compressed). The app itself can only *run* on
@@ -58,7 +69,7 @@ Windows — see manual tests below.
 
 `.github/workflows/build.yml` (windows-latest): runs the Core tests,
 publishes the self-contained win-x64 app, compiles the Inno Setup installer,
-uploads `ChromeProfileBackup-Setup-v0.1.1.exe`.
+uploads `ChromeProfileBackup-Setup-v0.1.2.exe`.
 
 ## Manual tests still required before calling it production-ready
 
@@ -76,6 +87,13 @@ These need real Windows + real Chrome and must not be skipped:
 3. **Same-PC safety restore:** restore one profile over an existing one
    (Skip and Overwrite paths), confirm the safety backup folder exists and
    the untouched profiles still work.
+3b. **Second-PC merge restore (v0.1.2):** on a PC that already has its own
+   logged-in `Default`/`Profile 1`, restore a backup containing `Default` +
+   `Profile 1` with **Add as new profiles** (default). Confirm: dialog
+   previews the mapping, existing profiles still open logged-in as before,
+   restored profiles appear beside them in the profile picker with original
+   names/avatars, bookmarks/history/extensions spot-check in a remapped
+   profile, and the restore report shows the `original → Profile N` mapping.
 4. **Chrome-running guard:** Closed-Chrome backup and restore with Chrome
    open must refuse with a clear message and change nothing. **Live
    backup** with Chrome open + work in tabs: approve UAC, backup completes
@@ -90,7 +108,7 @@ These need real Windows + real Chrome and must not be skipped:
    existing keys are exported; restore with registry ticked (policy keys
    skipped by default); HKLM without admin reports cleanly.
 8. **Installer:** fresh install, desktop shortcut, `.cpb` association,
-   uninstall (packages/profiles untouched), version shown as v0.1.1 in
+   uninstall (packages/profiles untouched), version shown as v0.1.2 in
    installer, app title and About.
 9. **100+ real profiles:** detection/backup/restore timing with the owner's
    real profile count.

@@ -22,7 +22,7 @@ Entry timestamps preserve the source files' last-write times (UTC).
 {
   "formatVersion": 1,
   "appName": "Chrome Profile Backup & Restore Manager",
-  "appVersion": "0.1.1",
+  "appVersion": "0.1.2",
   "createdUtc": "2027-01-01T05:00:00Z",
   "sourceUserDataPath": "C:\\Users\\...\\AppData\\Local\\Google\\Chrome\\User Data",
   "sourceMachineName": "DESKTOP-...",
@@ -80,17 +80,36 @@ package is decrypted to a temp zip that is deleted when the operation ends.
 
 ## Restore / Local State merge rules
 
-1. Profile folders are extracted to their original directory names.
-   Zip entries that would escape the destination folder are rejected.
-2. Existing destination profile folders are only overwritten with an explicit
-   per-profile decision; a safety backup is created first by default.
+1. Profile folders are extracted to their original directory names, except
+   profiles restored with the **Add-as-new** conflict decision (below), which
+   land in the next free `Profile N` directory (N after the highest existing
+   destination profile number, counting folders and `info_cache`
+   registrations; destination gaps are not reused). Zip entries that would
+   escape the destination folder are rejected. The package format itself is
+   unchanged — remapping is a restore-time decision, packages from older
+   versions restore the same way.
+2. A selected profile collides when its folder already exists with files at
+   the destination **or** the destination `Local State` already registers
+   that directory. Collisions need an explicit per-profile decision, never a
+   silent overwrite: **Add as new** (recommended when merging — existing
+   profile untouched, restored profile added beside it with original
+   name/avatar/account), **Overwrite**, or **Skip**. A safety backup of the
+   existing `Local State` (and any profile about to be overwritten) is
+   created first by default. Absolute old-folder paths inside a remapped
+   profile's `Preferences`/`Secure Preferences` are rewritten to the new
+   folder; Chrome otherwise keeps profile data relative to the profile
+   folder and tolerates the new directory name when the `info_cache`
+   registration matches.
 3. `Local State` registration:
    - **Destination has a `Local State`** → only the `profile.info_cache`
-     entries of restored profiles are copied in (same directory = replaced,
-     never duplicated). Everything else at the destination — including
-     `os_crypt` and other profiles' registrations — is preserved.
-     `profile.last_used` / `profiles_order` are repaired to reference only
-     existing profiles.
+     entries of restored profiles are copied in, keyed by the directory each
+     was restored as (same directory = replaced, never duplicated; Add-as-new
+     entries land under their fresh key). Everything else at the destination
+     — including `os_crypt` and other profiles' registrations — is
+     preserved. The destination's `profile.last_used` /
+     `last_active_profiles` are kept (restored profiles are not added to
+     `last_active_profiles`, so Chrome does not open them all on next
+     launch); `profiles_order` is cleaned and restored profiles appended.
    - **No destination `Local State`** (fresh Windows) → the backed-up file is
      restored with `info_cache` pruned to the restored profiles. The user
      chooses whether the backed-up `os_crypt.encrypted_key` is kept (same
