@@ -22,11 +22,12 @@ Entry timestamps preserve the source files' last-write times (UTC).
 {
   "formatVersion": 1,
   "appName": "Chrome Profile Backup & Restore Manager",
-  "appVersion": "0.1.0",
+  "appVersion": "0.1.1",
   "createdUtc": "2027-01-01T05:00:00Z",
   "sourceUserDataPath": "C:\\Users\\...\\AppData\\Local\\Google\\Chrome\\User Data",
   "sourceMachineName": "DESKTOP-...",
   "encrypted": true,
+  "backupMode": "live-vss",    // closed-chrome | live-vss | live-shared-copy (absent in v0.1.0 = closed-chrome)
   "includeCache": false,
   "complete": true,            // false if any file could not be read (see "errors")
   "profiles": [
@@ -58,7 +59,7 @@ Binary wrapper around the zip above. All integers little-endian.
 ```
 magic        8 bytes   "CPBENC01"
 salt        16 bytes   random per package
-iterations   int32     PBKDF2-HMAC-SHA256 iterations (600,000 in v0.1.0)
+iterations   int32     PBKDF2-HMAC-SHA256 iterations (600,000 since v0.1.0)
 chunkSize    int32     plaintext bytes per chunk (1 MiB)
 repeated chunks until EOF:
   nonce      12 bytes  random per chunk (AES-GCM)

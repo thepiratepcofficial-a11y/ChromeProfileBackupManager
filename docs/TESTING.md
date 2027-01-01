@@ -34,8 +34,21 @@ line each and a non-zero exit code on failure:
 9. Cancellation leaves no partial package.
 10. Settings/history persistence (registry default OFF); no decrypted temp
     files left behind.
+11. Auto destination drive selection (v0.1.1): external preferred over
+    partition, partition over `C:`, most-free wins, estimate + 5% margin,
+    insufficient space flagged, only-`C:` fallback same-drive flag,
+    not-ready drives ignored; fresh defaults encryption ON / cache OFF /
+    auto-drive ON; v0.1.0 saved settings choices preserved on upgrade.
 
-Latest local run (Linux VM, .NET 8 SDK): **66 passed, 0 failed.**
+12. Live backup (v0.1.1): Chrome running blocks closed mode, warns in live
+    mode; shared-read copy of a History file held open for writing
+    (incl. `-wal` sidecar); exclusively locked file = error + incomplete;
+    fake snapshot provider records `live-vss` and is always disposed;
+    manifest `backupMode` recorded for all three modes. Real VSS +
+    elevation cannot be tested on Linux — owner PC test required.
+
+Latest local run (Linux VM, .NET 8 SDK): **84 passed, 0 failed** (v0.1.1;
+v0.1.0 was 66).
 The WinForms app also compile-checks on Linux via `EnableWindowsTargeting`,
 and the self-contained win-x64 publish was verified locally
 (single-file exe ≈ 72 MB compressed). The app itself can only *run* on
@@ -45,7 +58,7 @@ Windows — see manual tests below.
 
 `.github/workflows/build.yml` (windows-latest): runs the Core tests,
 publishes the self-contained win-x64 app, compiles the Inno Setup installer,
-uploads `ChromeProfileBackup-Setup-v0.1.0.exe`.
+uploads `ChromeProfileBackup-Setup-v0.1.1.exe`.
 
 ## Manual tests still required before calling it production-ready
 
@@ -63,8 +76,13 @@ These need real Windows + real Chrome and must not be skipped:
 3. **Same-PC safety restore:** restore one profile over an existing one
    (Skip and Overwrite paths), confirm the safety backup folder exists and
    the untouched profiles still work.
-4. **Chrome-running guard:** start backup/restore with Chrome open — must
-   refuse with a clear message and change nothing.
+4. **Chrome-running guard:** Closed-Chrome backup and restore with Chrome
+   open must refuse with a clear message and change nothing. **Live
+   backup** with Chrome open + work in tabs: approve UAC, backup completes
+   from snapshot (`live-vss` in log/manifest), Chrome untouched, snapshot
+   gone afterwards (no leftover shadow copies); decline UAC → fallback
+   offered only with explicit confirm (`live-shared-copy`); cancel during
+   live backup → no partial package, snapshot deleted.
 5. **Wrong password / corrupt package:** clear errors, nothing restored.
 6. **Large data:** a profile set totalling tens of GB; watch progress/ETA,
    RAM use, cancellation mid-backup (no partial package kept).
@@ -72,10 +90,16 @@ These need real Windows + real Chrome and must not be skipped:
    existing keys are exported; restore with registry ticked (policy keys
    skipped by default); HKLM without admin reports cleanly.
 8. **Installer:** fresh install, desktop shortcut, `.cpb` association,
-   uninstall (packages/profiles untouched), version shown as v0.1.0 in
+   uninstall (packages/profiles untouched), version shown as v0.1.1 in
    installer, app title and About.
 9. **100+ real profiles:** detection/backup/restore timing with the owner's
    real profile count.
+10. **Auto destination drive (v0.1.1):** with partitions/external drive
+    present, Create Backup auto-selects external first, else another
+    partition (`<drive>:\ChromeProfileBackups`), note shows drive + free
+    space; Browse to a custom folder, restart app — custom folder kept;
+    destination on `C:` shows same-drive warning in note + health check;
+    health check blocks when destination free space is clearly insufficient.
 
 Record results (profile count, package size, times, screenshots of the
 profile picker) before any public release.
