@@ -1,6 +1,6 @@
 # Chrome Profile Backup & Restore Manager
 
-**Version 0.1.2** · Windows 10 / 11 (64-bit) · C# .NET 8 WinForms
+**Version 0.1.3** · Windows 10 / 11 (64-bit) · C# .NET 8 WinForms
 
 Back up **100+ Google Chrome profiles** into one package and restore them on a
 fresh Windows installation so every profile appears in Chrome's profile picker
@@ -60,6 +60,22 @@ profiles (different Gmail accounts) and reinstall Windows.
   available as explicit choices; a safety backup of the existing
   `Local State` and any overwritten profiles is created first (default on).
   Nothing is ever overwritten silently.
+- **Different Windows username handled** — every Windows has its own
+  username (`C:\Users\Isaac PC\...` vs `C:\Users\Ahmed\...`). On restore,
+  absolute paths inside profile files are rewritten to the destination
+  user's folders (plain, JSON-escaped and forward-slash spellings), so
+  download folders and extension paths point at the right PC.
+- **No-confusing-duplicates safeguards** — restoring a profile whose account
+  or name already exists on this PC (including restoring the same backup
+  twice) warns first: add anyway, skip those, or cancel. A backup file name
+  that already exists is never overwritten — the new backup gets a
+  time-suffixed name. Stale registrations (folder missing) are reported,
+  a corrupt destination `Local State` is kept aside as
+  `Local State.corrupt-<time>` and rebuilt, and restore space checks include
+  the safety backup + temp decrypted package.
+- **Undo Last Restore + open-profile check** — one click puts the PC back
+  as it was before the last restore (from the safety backup), and the
+  restore-complete dialog can open each restored profile directly in Chrome.
 - **Backup History** — list packages, open location, verify (full checksum),
   view contents, delete, restore.
 - **Optional registry module (off by default)** — Chrome User Data + Local
@@ -85,7 +101,7 @@ Everything is processed **locally**; nothing is uploaded anywhere.
 
 ## Install
 
-Download `ChromeProfileBackup-Setup-v0.1.2.exe` and run it (per-user install,
+Download `ChromeProfileBackup-Setup-v0.1.3.exe` and run it (per-user install,
 no administrator needed). See [INSTALL.md](INSTALL.md).
 Unsigned builds may trigger a Windows SmartScreen / Smart App Control warning
 until the app is code-signed — only install builds you trust.
@@ -102,7 +118,7 @@ dotnet publish src/ChromeProfileBackup.App -c Release -r win-x64 --self-containe
 
 CI (`.github/workflows/build.yml`, windows-latest) runs the Core tests,
 publishes the self-contained app, compiles the Inno Setup installer and
-uploads `ChromeProfileBackup-Setup-v0.1.2.exe` as an artifact.
+uploads `ChromeProfileBackup-Setup-v0.1.3.exe` as an artifact.
 
 ## Layout
 
