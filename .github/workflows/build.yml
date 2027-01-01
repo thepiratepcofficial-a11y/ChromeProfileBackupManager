@@ -8,6 +8,14 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    # Microsoft Store identity: set these repository variables from Partner
+    # Centre (Product identity) after reserving the product name. Empty =
+    # store/identity.json fallbacks (test/local builds only).
+    env:
+      STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+      STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+      STORE_PUBLISHER_NAME: ${{ vars.STORE_PUBLISHER_NAME }}
+      STORE_DISPLAY_NAME: ${{ vars.STORE_DISPLAY_NAME }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -42,4 +50,33 @@ jobs:
         with:
           name: ChromeProfileBackup-Setup-v0.1.5.exe
           path: dist/ChromeProfileBackup-Setup-v0.1.5.exe
+          if-no-files-found: error
+
+      # Microsoft Store package: unsigned MSIX for Partner Centre upload
+      # (Microsoft signs it). Package version 1.1.5.0, app shows 0.1.5.
+      - name: Build Store MSIX (Partner Centre)
+        shell: pwsh
+        run: ./scripts/build-msix.ps1 -Publish publish -Out dist/store
+
+      - name: Upload Store MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChromeProfileBackup-Store-v0.1.5.msix
+          path: dist/store/ChromeProfileBackup-Store-v0.1.5.msix
+          if-no-files-found: error
+
+      # Self-signed sideload package for testing the Store build on our own
+      # PC before submission. The .cer must be installed first (see
+      # scripts/build-msix.ps1 header). Never distribute the test package.
+      - name: Build Store TEST MSIX (self-signed sideload)
+        shell: pwsh
+        run: ./scripts/build-msix.ps1 -Publish publish -Out dist/store -Test
+
+      - name: Upload Store TEST MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChromeProfileBackup-Store-TEST-v0.1.5.msix
+          path: |
+            dist/store/ChromeProfileBackup-Store-TEST-v0.1.5.msix
+            dist/store/ChromeProfileBackup-Store-TEST.cer
           if-no-files-found: error
