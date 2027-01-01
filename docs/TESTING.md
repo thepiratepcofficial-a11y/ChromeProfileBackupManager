@@ -70,8 +70,13 @@ line each and a non-zero exit code on failure:
     JSON-escaped, which is what failed the v0.1.2 Windows CI run (test bug,
     rewrite itself was correct).
 
-Latest local run (Linux VM, .NET 8 SDK): **156 passed, 0 failed** (v0.1.4;
-v0.1.3 was 139, v0.1.2 was 110, v0.1.1 was 84, v0.1.0 was 66).
+Latest local run (Linux VM, .NET 8 SDK): **170 passed, 0 failed** (v0.1.5;
+v0.1.4 was 156, v0.1.3 was 139, v0.1.2 was 110, v0.1.1 was 84, v0.1.0 was 66).
+v0.1.5 adds account-bookmarks merge tests: account-only (local created),
+both-with-duplicates + nested folders + id/guid conflicts, local-only
+untouched, corrupt account (local untouched), corrupt local (preserved as
+.before-merge, rebuilt), detection/health/manifest local+account counts,
+and backup→restore integration proving bookmarks land in local Bookmarks.
 The WinForms app also compile-checks on Linux via `EnableWindowsTargeting`,
 and the self-contained win-x64 publish was verified locally
 (single-file exe ≈ 72 MB compressed). The app itself can only *run* on
@@ -81,7 +86,7 @@ Windows — see manual tests below.
 
 `.github/workflows/build.yml` (windows-latest): runs the Core tests,
 publishes the self-contained win-x64 app, compiles the Inno Setup installer,
-uploads `ChromeProfileBackup-Setup-v0.1.4.exe`.
+uploads `ChromeProfileBackup-Setup-v0.1.5.exe`.
 
 ## Manual tests still required before calling it production-ready
 
@@ -120,7 +125,7 @@ These need real Windows + real Chrome and must not be skipped:
    existing keys are exported; restore with registry ticked (policy keys
    skipped by default); HKLM without admin reports cleanly.
 8. **Installer:** fresh install, desktop shortcut, `.cpb` association,
-   uninstall (packages/profiles untouched), version shown as v0.1.4 in
+   uninstall (packages/profiles untouched), version shown as v0.1.5 in
    installer, app title and About.
 9. **100+ real profiles:** detection/backup/restore timing with the owner's
    real profile count.
@@ -145,6 +150,10 @@ Record results (profile count, package size, times, screenshots of the
 profile picker) before any public release.
 
 5. Bookmarks proof: back up a profile with bookmarks and one without a
-   Bookmarks file; health check shows counts / 0-bookmarks warning;
-   restore-complete dialog shows per-profile counts ("N restored" vs
-   "0 (none in backup)"); Ctrl+Shift+B / chrome://bookmarks note visible.
+   Bookmarks file; health check shows local + account counts / 0-bookmarks
+   warning; restore-complete dialog shows per-profile counts ("N restored"
+   vs "0 (none in backup)"); Ctrl+Shift+B / chrome://bookmarks note visible.
+6. Account bookmarks: back up a signed-in profile whose bookmarks live in
+   Account Bookmarks, restore on the 2nd PC and — WITHOUT signing in —
+   confirm the bookmarks bar already shows them; dialog reports the merged
+   count. Then sign in and confirm no duplicates appear.

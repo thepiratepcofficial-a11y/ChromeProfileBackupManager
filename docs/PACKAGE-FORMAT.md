@@ -22,9 +22,13 @@ Entry timestamps preserve the source files' last-write times (UTC).
 {
   "formatVersion": 1,
   "appName": "Chrome Profile Backup & Restore Manager",
-  "appVersion": "0.1.4",
+  "appVersion": "0.1.5",
   // profiles[] entries carry "bookmarkCount" (v0.1.4+): bookmarks counted
-  // in that profile's Bookmarks file at backup time; 0 = none/missing on source.
+  // in that profile's local Bookmarks file at backup time; 0 = none/missing.
+  // "accountBookmarkCount" (v0.1.5+): bookmarks in "Account Bookmarks"
+  // (signed-in Chrome; merged into local Bookmarks on restore so they show
+  // without login). Older packages lack both fields; restore merge still
+  // works because it reads the restored files, not the counts.
   "createdUtc": "2027-01-01T05:00:00Z",
   "backupId": "<unique package id, v0.1.3+; absent in older packages>",
   "sourceUserDataPath": "C:\\Users\\Isaac PC\\AppData\\Local\\Google\\Chrome\\User Data",

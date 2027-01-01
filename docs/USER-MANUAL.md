@@ -1,4 +1,4 @@
-# User manual — Chrome Profile Backup & Restore Manager v0.1.4
+# User manual — Chrome Profile Backup & Restore Manager v0.1.5
 
 ## The one job this app is built for
 
@@ -205,16 +205,30 @@ Local only. No uploads, no cloud, no telemetry in this app. Backup packages
 contain sensitive profile data — encrypt them and store them safely.
 
 
-## Bookmarks — counted at backup, proven at restore
+## Bookmarks — counted at backup, proven at restore, shown without login
 
-Bookmarks are plain files (not DPAPI-locked) and show **without signing
-in**. The app counts bookmarks per profile at backup (health check + package
-manifest) and recounts them in the restored folder, so the restore-complete
-dialog shows e.g. "128 bookmark(s) restored" or "0 bookmarks (none in
-backup)" per profile. If a profile shows 0, its Bookmarks file was missing /
-empty on the source PC at backup time — nothing was lost in restore.
+When a profile is signed in, Chrome keeps its bookmarks in a separate
+**Account Bookmarks** file that is only shown while signed in; the local
+Bookmarks file can be empty. On restore this app **merges Account Bookmarks
+into the local Bookmarks file** (deduplicated by folder + name + URL,
+original kept as `Bookmarks.before-merge` when changed), so bookmarks show
+**without signing in** — only the login itself is yours to redo.
+
+The app counts local + account bookmarks per profile at backup (health
+check + package manifest) and recounts them in the restored folder, so the
+restore-complete dialog shows e.g. "128 bookmark(s) restored (40 account
+bookmark(s) merged — bookmarks now show without login)" or "0 bookmarks
+(none in backup)" per profile. If a profile shows 0, it had no local or
+account bookmarks on the source PC at backup time — nothing was lost in
+restore.
 
 Bookmarks restored but not visible? Press **Ctrl+Shift+B** to show the
 bookmarks bar, and check **chrome://bookmarks** (look in "Other bookmarks"
 too). Signing in with Chrome Sync may merge cloud bookmarks with the
 restored ones.
+
+Account-vs-device files checked: account bookmarks are merged as above;
+"Login Data For Account" (account passwords) and "Account Web Data"
+(account autofill) are encrypted databases tied to the old Windows user and
+are **not** extracted — passwords move by Chrome's official CSV
+export/import (Login transfer help), autofill returns after sign-in/sync.
