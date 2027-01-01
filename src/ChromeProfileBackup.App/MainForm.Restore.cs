@@ -19,7 +19,7 @@ public sealed partial class MainForm
     private void BuildRestorePage()
     {
         var body = AddPage("Restore Backup", "Restore Backup",
-            "Open a .cpb package, choose profiles, and restore them into Chrome's User Data with original names.");
+            "Open a .cpb package, choose profiles, and restore them into Chrome's User Data with original names — beside existing profiles if this PC already has some.");
 
         var top = new Panel { Dock = DockStyle.Top, Height = 236 };
         body.Controls.Add(top);
@@ -123,7 +123,7 @@ public sealed partial class MainForm
             by += 27;
         }
         _restoreSafety = _theme.MakeCheckBox(
-            "Create safety backup of existing Local State + profiles that would be overwritten (recommended)", true);
+            "Create safety backup first: existing Local State + any profile that would be overwritten (recommended; Add-as-new never touches existing profiles)", true);
         CheckRow(_restoreSafety);
         _restoreKeepOsCrypt = _theme.MakeCheckBox(
             "Same Windows user restore — keep backed-up encryption key if destination has no Local State " +
@@ -311,21 +311,25 @@ public sealed partial class MainForm
             if (proceed != DialogResult.Yes) return;
         }
 
-        // Explicit conflict decision — never a silent overwrite.
+        // Explicit conflict decision — never a silent overwrite. Default/recommended is
+        // AddAsNew: existing profiles on this PC stay, restored ones are added beside them.
         var decisions = new Dictionary<string, ConflictAction>(StringComparer.OrdinalIgnoreCase);
         var conflicts = RestoreEngine.FindConflicts(_restoreManifest, selected, destination);
+        string conflictSummary = "no existing profiles in the way";
         if (conflicts.Count > 0)
         {
-            var choice = MessageBox.Show(this,
-                "These profile folders already exist at the destination:\n\n" +
-                string.Join("\n", conflicts.Select(c => "  • " + c)) +
-                "\n\nYES = overwrite them with the backup versions" +
-                (_restoreSafety.Checked ? " (safety backup is created first)" : " (⚠ safety backup is OFF)") +
-                "\nNO = skip them and restore only the others\nCANCEL = restore nothing",
-                "Profiles already exist", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-            if (choice == DialogResult.Cancel) return;
-            var action = choice == DialogResult.Yes ? ConflictAction.Overwrite : ConflictAction.Skip;
-            foreach (var c in conflicts) decisions[c] = action;
+            var action = AskConflictAction(conflicts, selected, destination);
+            if (action == null) return;   // cancelled: restore nothing
+            foreach (var c in conflicts) decisions[c] = action.Value;
+            conflictSummary = action.Value switch
+            {
+                ConflictAction.AddAsNew =>
+                    "add restored profiles as NEW profiles beside the existing ones (existing kept)",
+                ConflictAction.Overwrite =>
+                    "OVERWRITE the existing profiles with the backup versions" +
+                    (_restoreSafety.Checked ? " (safety backup first)" : " (⚠ safety backup OFF)"),
+                _ => "skip the profiles that already exist, restore only the others",
+            };
         }
 
         bool wantRegistry = _restoreRegistry.Checked && _restoreManifest.Registry.Count > 0;
@@ -351,6 +355,7 @@ public sealed partial class MainForm
 
         var confirmRestore = MessageBox.Show(this,
             $"Restore {selected.Count} profile(s) into:\n{destination}\n\n" +
+            $"Existing profiles: {conflictSummary}\n" +
             $"Safety backup: {(_restoreSafety.Checked ? "ON" : "OFF ⚠")}\n" +
             $"Registry restore: {(wantRegistry ? "yes (after profiles)" : "no")}\n\n" +
             "Chrome must stay closed during restore. Start now?",
@@ -420,6 +425,10 @@ public sealed partial class MainForm
                     $"✓ Restored {report.RestoredProfiles.Count} profile(s) in {FormatHelpers.Duration(report.Duration)}.";
                 MessageBox.Show(this,
                     $"Restore complete ✓\n\nRestored: {string.Join(", ", report.RestoredProfiles)}\n" +
+                    (report.RemappedProfiles.Count > 0
+                        ? "Added as new profiles beside the existing ones:\n" +
+                          string.Join("\n", report.RemappedProfiles.Select(r => "  • " + r)) + "\n"
+                        : "") +
                     (report.SkippedProfiles.Count > 0
                         ? $"Skipped: {string.Join(", ", report.SkippedProfiles)}\n" : "") +
                     (report.SafetyBackupPath != null
@@ -457,5 +466,105 @@ public sealed partial class MainForm
             _restoreCancel.Enabled = false;
             SetBusy(false);
         }
+    }
+
+    /// <summary>
+    /// Conflict choice dialog. Add-as-new is pre-selected (recommended): on a PC that
+    /// already has Chrome profiles, overwriting would destroy the existing logged-in
+    /// profile and skipping would mean the restored profile never appears.
+    /// Returns null when the user cancels (restore nothing).
+    /// </summary>
+    private ConflictAction? AskConflictAction(List<string> conflicts,
+        List<string> selected, string destination)
+    {
+        // Preview exactly where Add-as-new would put each conflicting profile.
+        var previewDecisions = conflicts.ToDictionary(
+            c => c, _ => ConflictAction.AddAsNew, StringComparer.OrdinalIgnoreCase);
+        var preview = RestoreEngine.PlanDestinationDirectories(
+            _restoreManifest!, selected, previewDecisions, destination);
+        string NameOf(string dir) => _restoreManifest!.Profiles
+            .FirstOrDefault(p => p.DirectoryName == dir)?.DisplayName ?? dir;
+        var previewLines = string.Join("\n", conflicts.Select(c =>
+            $"  • {c} ({NameOf(c)})  →  {preview.GetValueOrDefault(c, c)}"));
+
+        using var form = new Form
+        {
+            Text = "Profiles already exist on this PC",
+            Width = 640,
+            Height = 470,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = _theme.Bg,
+        };
+
+        var intro = _theme.MakeLabel(
+            "This PC already has Chrome profile(s) with the same folder name as in the backup:\n" +
+            string.Join("\n", conflicts.Select(c => $"  • {c} ({NameOf(c)} in the backup)")) +
+            "\n\nWhat should happen to them?", 10f);
+        intro.AutoSize = false;
+        intro.Location = new Point(20, 16);
+        intro.Width = 590;
+        intro.Height = 86;
+
+        var addNew = _theme.MakeRadioButton(
+            "Add as new profiles — keep existing + restored both  (recommended)", isChecked: true);
+        addNew.Location = new Point(20, 112);
+        addNew.Width = 590;
+        var addNewDetail = _theme.MakeLabel(
+            "Existing profiles on this PC stay exactly as they are. Restored profiles are added " +
+            "beside them with their original names, so both appear in Chrome's profile picker:\n" +
+            previewLines, 9.5f, muted: true);
+        addNewDetail.AutoSize = false;
+        addNewDetail.Location = new Point(44, 140);
+        addNewDetail.Width = 570;
+        addNewDetail.Height = 74;
+
+        var overwrite = _theme.MakeRadioButton("Overwrite existing profiles with the backup versions");
+        overwrite.Location = new Point(20, 224);
+        overwrite.Width = 590;
+        var overwriteDetail = _theme.MakeLabel(
+            "⚠ The existing profile(s) on this PC are replaced — their current logins, history and " +
+            "bookmarks are lost" +
+            (_restoreSafety.Checked
+                ? " (a safety backup is created first, so you can undo manually)."
+                : " and safety backup is OFF, so this cannot be undone."),
+            9.5f, muted: true);
+        overwriteDetail.AutoSize = false;
+        overwriteDetail.Location = new Point(44, 252);
+        overwriteDetail.Width = 570;
+        overwriteDetail.Height = 44;
+
+        var skip = _theme.MakeRadioButton("Skip existing profiles — restore only the others");
+        skip.Location = new Point(20, 306);
+        skip.Width = 590;
+        var skipDetail = _theme.MakeLabel(
+            "The conflicting backup profiles are not restored at all and will not appear in Chrome.",
+            9.5f, muted: true);
+        skipDetail.AutoSize = false;
+        skipDetail.Location = new Point(44, 334);
+        skipDetail.Width = 570;
+        skipDetail.Height = 26;
+
+        var ok = _theme.MakeButton("Continue", accent: true, width: 160);
+        ok.Location = new Point(430, 386);
+        ok.DialogResult = DialogResult.OK;
+        var cancel = _theme.MakeButton("Cancel restore", width: 160);
+        cancel.Location = new Point(258, 386);
+        cancel.DialogResult = DialogResult.Cancel;
+
+        form.Controls.AddRange(new Control[]
+        {
+            intro, addNew, addNewDetail, overwrite, overwriteDetail,
+            skip, skipDetail, ok, cancel,
+        });
+        form.AcceptButton = ok;
+        form.CancelButton = cancel;
+
+        if (form.ShowDialog(this) != DialogResult.OK) return null;
+        return addNew.Checked ? ConflictAction.AddAsNew
+             : overwrite.Checked ? ConflictAction.Overwrite
+             : ConflictAction.Skip;
     }
 }
