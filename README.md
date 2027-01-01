@@ -1,6 +1,6 @@
 # Chrome Profile Backup & Restore Manager
 
-**Version 0.1.3** · Windows 10 / 11 (64-bit) · C# .NET 8 WinForms
+**Version 0.1.4** · Windows 10 / 11 (64-bit) · C# .NET 8 WinForms
 
 Back up **100+ Google Chrome profiles** into one package and restore them on a
 fresh Windows installation so every profile appears in Chrome's profile picker
@@ -88,11 +88,28 @@ profiles (different Gmail accounts) and reinstall Windows.
 
 ## Honest limits (DPAPI)
 
-Saved passwords, cookies and Gmail login sessions are protected by Windows
-DPAPI. Restoring on a **different Windows installation** may make them
-undecryptable — this app preserves the files exactly, but you should expect to
-**sign in to each Gmail account again manually**. History, bookmarks,
-extensions, settings and profile names/avatars are preserved as files.
+Saved passwords, cookies and Gmail login sessions are locked by Windows
+DPAPI + Chrome app-bound encryption to the **old Windows user account**.
+Restoring on a new Windows / another PC cannot unlock them by copying files,
+and there is no safe permanent way around that — this app does not extract
+passwords or bypass Windows encryption. Expect Chrome to ask you to **sign
+in once in each profile**; after that Chrome keeps you signed in. **No data
+loss:** history, bookmarks, extensions, settings, profile names/avatars and
+open tabs/session are restored. Bookmarks are counted per profile at backup
+and recounted at restore, so the app proves "128 bookmarks restored" vs
+"0 bookmarks (none in backup)" — bookmarks show without signing in
+(Ctrl+Shift+B shows the bar; check chrome://bookmarks, incl. Other bookmarks).
+
+**Official password transfer (optional, per profile):** on the source PC open
+`chrome://password-manager/settings` → **Export passwords** (confirm with
+your Windows sign-in) and save the CSV somewhere safe; on the destination PC,
+in the matching restored profile, open the same page → **Import passwords**
+and choose the CSV. ⚠ The CSV is **plain text** — delete it securely right
+after importing (and empty the Recycle Bin). If the profile was signed in to
+Chrome with sync on, Google Password Manager may already hold its passwords.
+Cookies/Gmail sessions cannot be transferred — signing in once per profile is
+the supported route. The app's **Login transfer help** button (Dashboard,
+About, restore-complete dialog) walks through this.
 
 Also: if you encrypt a backup and forget the password, nobody can open it.
 Live backup works with Chrome open; restore needs Chrome closed. The app
@@ -101,7 +118,7 @@ Everything is processed **locally**; nothing is uploaded anywhere.
 
 ## Install
 
-Download `ChromeProfileBackup-Setup-v0.1.3.exe` and run it (per-user install,
+Download `ChromeProfileBackup-Setup-v0.1.4.exe` and run it (per-user install,
 no administrator needed). See [INSTALL.md](INSTALL.md).
 Unsigned builds may trigger a Windows SmartScreen / Smart App Control warning
 until the app is code-signed — only install builds you trust.
@@ -118,7 +135,7 @@ dotnet publish src/ChromeProfileBackup.App -c Release -r win-x64 --self-containe
 
 CI (`.github/workflows/build.yml`, windows-latest) runs the Core tests,
 publishes the self-contained app, compiles the Inno Setup installer and
-uploads `ChromeProfileBackup-Setup-v0.1.3.exe` as an artifact.
+uploads `ChromeProfileBackup-Setup-v0.1.4.exe` as an artifact.
 
 ## Layout
 
