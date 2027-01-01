@@ -178,6 +178,7 @@ public static class BackupEngine
 
                 ChromeProfileInfo? meta = null;
                 options.ProfileMetadata?.TryGetValue(dirName, out meta);
+                var bookmarks = BookmarksCounter.CountInProfileFolder(profilePath);
                 manifestProfiles.Add(new ManifestProfile
                 {
                     DirectoryName = dirName,
@@ -186,8 +187,25 @@ public static class BackupEngine
                     AvatarIcon = meta?.AvatarIcon ?? "",
                     SizeBytes = profileBytes,
                     FileCount = profileFiles,
+                    BookmarkCount = bookmarks.Count,
                 });
-                log.Line($"Profile {dirName}: {profileFiles} files, {FormatHelpers.Bytes(profileBytes)}");
+                log.Line($"Profile {dirName}: {profileFiles} files, {FormatHelpers.Bytes(profileBytes)}, " +
+                         $"{bookmarks.Count} bookmark(s)");
+                if (!bookmarks.FilePresent)
+                {
+                    var warning = $"{dirName} ({meta?.DisplayName ?? dirName}): 0 bookmarks — " +
+                                  "Bookmarks file is missing on the source PC, so no bookmarks " +
+                                  "will restore for this profile.";
+                    report.Warnings.Add(warning);
+                    log.Line("WARNING: " + warning);
+                }
+                else if (bookmarks.Error != null)
+                {
+                    var warning = $"{dirName} ({meta?.DisplayName ?? dirName}): bookmarks could " +
+                                  $"not be counted ({bookmarks.Error}). The file is still backed up as-is.";
+                    report.Warnings.Add(warning);
+                    log.Line("WARNING: " + warning);
+                }
             }
 
             if (manifestProfiles.Count == 0)

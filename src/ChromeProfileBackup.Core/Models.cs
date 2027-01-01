@@ -5,7 +5,7 @@ public static class AppInfo
 {
     public const string Name = "Chrome Profile Backup & Restore Manager";
     public const string ShortName = "ChromeProfileBackup";
-    public const string Version = "0.1.3";
+    public const string Version = "0.1.4";
     public const string PackageExtension = ".cpb";
     public const int PackageFormatVersion = 1;
 }
@@ -85,6 +85,10 @@ public sealed class ManifestProfile
     public string AvatarIcon { get; set; } = "";
     public long SizeBytes { get; set; }
     public long FileCount { get; set; }
+    /// <summary>Bookmarks counted in the profile's Bookmarks file at backup time
+    /// (v0.1.4+; null in older packages = not counted). 0 can mean the source
+    /// profile genuinely had no Bookmarks file / no bookmarks.</summary>
+    public int? BookmarkCount { get; set; }
 }
 
 public sealed class ManifestFile
@@ -254,6 +258,12 @@ public sealed class RestoreReport
     /// <summary>Absolute paths rewritten for the destination Windows username/folders.</summary>
     public int PathRewriteCount { get; set; }
     public int PathRewriteFiles { get; set; }
+    /// <summary>Bookmarks recounted in each restored folder, keyed by destination
+    /// directory — proves what actually landed ("128 restored" vs "0, none in backup").</summary>
+    public Dictionary<string, int> RestoredBookmarkCounts { get; } =
+        new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Human-readable per-profile bookmark lines for dialog/report.</summary>
+    public List<string> BookmarkSummary { get; } = new();
     /// <summary>Destination registrations whose folder is missing/empty (reported, not deleted).</summary>
     public List<string> StaleRegistrations { get; } = new();
     /// <summary>True when a one-click Undo record was saved for this restore.</summary>

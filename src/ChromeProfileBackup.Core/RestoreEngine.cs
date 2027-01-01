@@ -575,10 +575,34 @@ public static class RestoreEngine
                 if (ok)
                 {
                     report.RestoredProfiles.Add(destDir);
-                    var name = manifest.Profiles.First(p => p.DirectoryName == dir).DisplayName;
+                    var manifestProfile = manifest.Profiles.First(p => p.DirectoryName == dir);
+                    var name = manifestProfile.DisplayName;
                     log.Line(destDir.Equals(dir, StringComparison.OrdinalIgnoreCase)
                         ? $"Restored and verified: {destDir} ({name})"
                         : $"Restored and verified: {dir} → {destDir} ({name})");
+
+                    // Bookmarks proof: recount in the restored folder and compare
+                    // with the count recorded at backup time, so "bookmarks did
+                    // not appear" can be told apart from "none were in the backup".
+                    var recount = BookmarksCounter.CountInProfileFolder(path);
+                    report.RestoredBookmarkCounts[destDir] = recount.Count;
+                    string bookmarkLine = recount.Count > 0
+                        ? $"{name} — {recount.Count} bookmark(s) restored"
+                        : manifestProfile.BookmarkCount == 0
+                            ? $"{name} — 0 bookmarks (none in backup: the source profile had " +
+                              "no Bookmarks file/bookmarks at backup time)"
+                            : $"{name} — 0 bookmarks found after restore";
+                    report.BookmarkSummary.Add(bookmarkLine);
+                    log.Line("Bookmarks: " + bookmarkLine +
+                             (manifestProfile.BookmarkCount is int inBackup
+                                 ? $" (backup recorded {inBackup})" : " (older package: not counted at backup)"));
+                    if (recount.Error != null)
+                        report.Warnings.Add($"{name} ({destDir}): {recount.Error}");
+                    else if (manifestProfile.BookmarkCount is int expected &&
+                             expected != recount.Count)
+                        report.Warnings.Add(
+                            $"{name} ({destDir}): bookmark count differs — backup recorded " +
+                            $"{expected}, restored folder has {recount.Count}.");
                 }
                 else if (!report.Errors.Any(e => e.Contains(destDir)))
                 {
@@ -617,6 +641,7 @@ public static class RestoreEngine
                      $"skipped: {report.SkippedProfiles.Count}, errors: {report.Errors.Count}");
             log.Line("Open Chrome and check the profile picker — restored profiles should appear with their original names. " +
                      "Sign in to each Gmail account manually (DPAPI limit).");
+            log.Line(BookmarksCounter.VisibilityNote);
         }
         catch (OperationCanceledException)
         {

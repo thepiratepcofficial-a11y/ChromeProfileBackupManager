@@ -74,6 +74,18 @@ public static class HealthChecker
             else
             {
                 accessible++;
+                var bookmarks = BookmarksCounter.CountInProfileFolder(p.FullPath);
+                if (!bookmarks.FilePresent)
+                    Add(HealthLevel.Warning,
+                        $"{dir} ({p.DisplayName}): 0 bookmarks — Bookmarks file is missing on " +
+                        "this PC, so no bookmarks will restore for this profile.");
+                else if (bookmarks.Error != null)
+                    Add(HealthLevel.Warning,
+                        $"{dir} ({p.DisplayName}): bookmarks could not be counted " +
+                        $"({bookmarks.Error}). The file will still be backed up as-is.");
+                else
+                    Add(HealthLevel.Ok,
+                        $"{dir} ({p.DisplayName}): {bookmarks.Count} bookmark(s) will be backed up.");
                 if (p.Issues.Count > 0)
                 {
                     report.IncompleteProfiles.Add(dir);
