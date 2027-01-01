@@ -1028,7 +1028,7 @@ finally
     var bmHealth = HealthChecker.CheckBeforeBackup(bmDetection,
         new List<string> { "Default", "Profile 1" }, root,
         encryptionOn: true, tempFolder: root, includeCache: false);
-    Check(bmHealth.Items.Any(i => i.Text.Contains("3 bookmark(s) will be backed up")),
+    Check(bmHealth.Items.Any(i => i.Text.Contains("3 local + 0 account bookmark(s) will be backed up")),
         "health check reports bookmark count per profile");
     Check(bmHealth.Items.Any(i => i.Level == HealthLevel.Warning &&
                                   i.Text.Contains("0 bookmarks") && i.Text.Contains("TNT")),
@@ -1069,6 +1069,135 @@ finally
         "restore summary distinguishes restored vs none-in-backup");
     Check(bmRestore.LogText.Contains("Ctrl+Shift+B"),
         "restore log carries bookmarks visibility note");
+
+    // ---------- v0.1.5: account bookmarks merge (show without login) ----------
+    Section("v0.1.5: account bookmarks merge");
+    string BmJson(string barChildren, string otherChildren = "") => $$$"""
+        {"checksum":"deadbeef","roots":{
+          "bookmark_bar":{"type":"folder","name":"Bookmarks bar","id":"1","children":[{{{barChildren}}}]},
+          "other":{"type":"folder","name":"Other bookmarks","id":"2","children":[{{{otherChildren}}}]},
+          "synced":{"type":"folder","name":"Mobile bookmarks","id":"3","children":[]}},"version":1}
+        """;
+    string UrlNode(string name, string url, string id = "5", string guid = "guid-x") =>
+        $$"""{"type":"url","name":"{{name}}","url":"{{url}}","id":"{{id}}","guid":"{{guid}}"}""";
+
+    // Account-only (owner case): no local Bookmarks -> created from account tree.
+    var acctOnly = Path.Combine(root, "merge-acct-only"); Directory.CreateDirectory(acctOnly);
+    File.WriteAllText(Path.Combine(acctOnly, "Account Bookmarks"),
+        BmJson(UrlNode("Site A", "https://a.example") + "," + UrlNode("Site B", "https://b.example", "6", "guid-y")));
+    var r1 = BookmarksMerge.MergeAccountIntoLocal(acctOnly);
+    Check(r1.Added == 2 && r1.FinalCount == 2 && r1.Modified &&
+          BookmarksCounter.CountInProfileFolder(acctOnly).Count == 2,
+        "account-only: local Bookmarks created, bookmarks show without login");
+    Check(!File.ReadAllText(Path.Combine(acctOnly, "Bookmarks")).Contains("checksum"),
+        "merged Bookmarks has no stale checksum (Chrome regenerates)");
+
+    // Both, with duplicate + nested folder merge + id/guid conflicts.
+    var both = Path.Combine(root, "merge-both"); Directory.CreateDirectory(both);
+    File.WriteAllText(Path.Combine(both, "Bookmarks"), BmJson(
+        UrlNode("Dup", "https://dup.example", "5", "same-guid") + "," +
+        """{"type":"folder","name":"Work","id":"7","guid":"folder-guid","children":[""" +
+        UrlNode("Inside", "https://inside.example", "8", "inside-guid") + "]}"));
+    File.WriteAllText(Path.Combine(both, "Account Bookmarks"), BmJson(
+        UrlNode("Dup", "https://dup.example", "5", "same-guid") + "," +
+        UrlNode("New", "https://new.example", "5", "same-guid") + "," +
+        """{"type":"folder","name":"Work","id":"7","guid":"folder-guid","children":[""" +
+        UrlNode("Inside", "https://inside.example", "8", "inside-guid") + "," +
+        UrlNode("Deep", "https://deep.example", "9", "deep-guid") + "]}",
+        UrlNode("Other1", "https://other.example", "10", "other-guid")));
+    var r2 = BookmarksMerge.MergeAccountIntoLocal(both);
+    Check(r2.AccountCount == 5 && r2.Added == 3 && r2.DuplicatesSkipped == 2 &&
+          r2.FinalCount == 5, $"both: dedupe by folder+name+url, nested merge (added {r2.Added}, dup {r2.DuplicatesSkipped}, final {r2.FinalCount})");
+    Check(File.Exists(Path.Combine(both, "Bookmarks.before-merge")),
+        "modified local Bookmarks keeps .before-merge copy");
+    var mergedText = File.ReadAllText(Path.Combine(both, "Bookmarks"));
+    var ids = System.Text.RegularExpressions.Regex.Matches(mergedText, "\"id\":\"(\\d+)\"")
+        .Select(m => m.Groups[1].Value).ToList();
+    var guids = System.Text.RegularExpressions.Regex.Matches(mergedText, "\"guid\":\"([^\"]+)\"")
+        .Select(m => m.Groups[1].Value).ToList();
+    Check(ids.Distinct().Count() == ids.Count && guids.Distinct().Count() == guids.Count,
+        "merged ids/guids unique despite conflicts in source files");
+
+    // Local-only: no account file -> untouched.
+    var localOnlyDir = Path.Combine(root, "merge-local-only"); Directory.CreateDirectory(localOnlyDir);
+    File.WriteAllText(Path.Combine(localOnlyDir, "Bookmarks"),
+        BmJson(UrlNode("Solo", "https://solo.example")));
+    var r3 = BookmarksMerge.MergeAccountIntoLocal(localOnlyDir);
+    Check(!r3.AccountFilePresent && !r3.Modified && r3.FinalCount == 1 &&
+          !File.Exists(Path.Combine(localOnlyDir, "Bookmarks.before-merge")),
+        "local-only: untouched, no merge copy");
+
+    // Corrupt account file: local untouched, error reported.
+    var corruptAcct = Path.Combine(root, "merge-corrupt-acct"); Directory.CreateDirectory(corruptAcct);
+    File.WriteAllText(Path.Combine(corruptAcct, "Bookmarks"),
+        BmJson(UrlNode("Keep", "https://keep.example")));
+    File.WriteAllText(Path.Combine(corruptAcct, "Account Bookmarks"), "{broken");
+    var r4 = BookmarksMerge.MergeAccountIntoLocal(corruptAcct);
+    Check(r4.Error != null && !r4.Modified &&
+          BookmarksCounter.CountInProfileFolder(corruptAcct).Count == 1,
+        "corrupt Account Bookmarks: local untouched, error reported");
+
+    // Corrupt local + good account: original preserved, rebuilt from account.
+    var corruptLocal = Path.Combine(root, "merge-corrupt-local"); Directory.CreateDirectory(corruptLocal);
+    File.WriteAllText(Path.Combine(corruptLocal, "Bookmarks"), "{broken local");
+    File.WriteAllText(Path.Combine(corruptLocal, "Account Bookmarks"),
+        BmJson(UrlNode("Saved", "https://saved.example")));
+    var r5 = BookmarksMerge.MergeAccountIntoLocal(corruptLocal);
+    Check(r5.FinalCount == 1 &&
+          File.ReadAllText(Path.Combine(corruptLocal, "Bookmarks.before-merge")).Contains("broken local"),
+        "corrupt local Bookmarks preserved as .before-merge, rebuilt from account");
+
+    // Integration: signed-in profile (account bookmarks only) backup -> restore
+    // to a fresh PC; bookmarks must be in local Bookmarks without login.
+    var acctData = Path.Combine(root, "Account Bookmarks User Data");
+    Directory.CreateDirectory(Path.Combine(acctData, "Default"));
+    File.WriteAllText(Path.Combine(acctData, "Default", "Preferences"), "{\"profile\":{\"name\":\"SignedIn\"}}");
+    File.WriteAllText(Path.Combine(acctData, "Default", "Account Bookmarks"), BmJson(
+        UrlNode("Gmail", "https://mail.google.com") + "," +
+        UrlNode("News", "https://news.example", "6", "guid-n")));
+    File.WriteAllText(Path.Combine(acctData, "Local State"),
+        "{\"profile\":{\"info_cache\":{\"Default\":{\"name\":\"SignedIn\",\"user_name\":\"a@gmail.com\"}},\"last_used\":\"Default\"}}");
+    var acctDetection = await ProfileDetector.DetectAsync(acctData);
+    Check(acctDetection.Profiles[0].HasAccountBookmarks &&
+          !acctDetection.Profiles[0].Issues.Any(i => i.Contains("Bookmarks")),
+        "detection: account bookmarks count as bookmarks present (no false issue)");
+    var acctHealth = HealthChecker.CheckBeforeBackup(acctDetection,
+        new List<string> { "Default" }, root, encryptionOn: true, tempFolder: root,
+        includeCache: false);
+    Check(acctHealth.Items.Any(i => i.Text.Contains("0 local + 2 account bookmark(s)")),
+        "health check counts local + account bookmarks separately");
+    var acctPkg = Path.Combine(root, "account-bookmarks.cpb");
+    var acctBackup = await BackupEngine.CreateBackupAsync(new BackupOptions
+    {
+        UserDataPath = acctData,
+        SelectedDirectories = new List<string> { "Default" },
+        DestinationFile = acctPkg,
+        CheckChromeRunning = false,
+        ProfileMetadata = acctDetection.Profiles.ToDictionary(
+            p => p.DirectoryName, StringComparer.OrdinalIgnoreCase),
+    });
+    Check(acctBackup.Success && !acctBackup.Warnings.Any(w => w.Contains("0 bookmarks")),
+        "backup of account-bookmarks profile has no false 0-bookmarks warning");
+    using (var handle = await PackageIO.OpenAsync(acctPkg, null))
+        Check(handle.Manifest.Profiles[0].BookmarkCount == 0 &&
+              handle.Manifest.Profiles[0].AccountBookmarkCount == 2,
+            "manifest stores local 0 + account 2 bookmark counts");
+    var acctDest = Path.Combine(root, "Account Bookmarks Restore Dest");
+    var acctRestore = await RestoreEngine.RestoreAsync(new RestoreOptions
+    {
+        PackagePath = acctPkg,
+        DestinationUserDataPath = acctDest,
+        SelectedDirectories = new List<string> { "Default" },
+        CheckChromeRunning = false,
+    });
+    Check(acctRestore.Success &&
+          acctRestore.RestoredBookmarkCounts.GetValueOrDefault("Default") == 2 &&
+          acctRestore.MergedAccountBookmarkCounts.GetValueOrDefault("Default") == 2 &&
+          BookmarksCounter.CountInProfileFolder(Path.Combine(acctDest, "Default")).Count == 2,
+        "restore merges account bookmarks into local Bookmarks (show without login)");
+    Check(acctRestore.BookmarkSummary.Any(l => l.Contains("merged") &&
+                                               l.Contains("without login")),
+        "restore summary says account bookmarks merged, show without login");
 
 Console.WriteLine($"\nRESULT: {passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;
