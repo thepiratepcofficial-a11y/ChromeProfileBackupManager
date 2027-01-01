@@ -5,14 +5,18 @@ public static class AppInfo
 {
     public const string Name = "Chrome Profile Backup & Restore Manager";
     public const string ShortName = "ChromeProfileBackup";
-    public const string Version = "0.1.1";
+    public const string Version = "0.1.2";
     public const string PackageExtension = ".cpb";
     public const int PackageFormatVersion = 1;
 }
 
 public enum CompressionChoice { None, Fastest, Optimal, SmallestSize }
 public enum VerifyMode { None, Quick, Full }
-public enum ConflictAction { Skip, Overwrite }
+/// <summary>What to do when a restored profile's directory already exists at the destination.
+/// AddAsNew (recommended when merging into a PC that already has profiles): restore under the
+/// next free "Profile N" directory, keeping display name/avatar/account, so the existing
+/// profile and the restored profile both appear in Chrome's profile picker.</summary>
+public enum ConflictAction { Skip, Overwrite, AddAsNew }
 public enum HealthLevel { Ok, Warning, Error }
 
 /// <summary>One detected Chrome profile directory.</summary>
@@ -179,8 +183,10 @@ public sealed class RestoreOptions
     public string? Password { get; init; }
     public required string DestinationUserDataPath { get; init; }
     public required IReadOnlyList<string> SelectedDirectories { get; init; }
-    /// <summary>Per-profile decision for directories that already exist at the destination.
-    /// A conflicting profile with no entry here aborts the restore — never a silent overwrite.</summary>
+    /// <summary>Per-profile decision for directories that already exist at the destination
+    /// (Skip / Overwrite / AddAsNew-remap). A conflicting profile with no entry here aborts
+    /// the restore — never a silent overwrite. AddAsNew may also be set for a non-conflicting
+    /// profile to force restoring it under a fresh "Profile N" directory.</summary>
     public IReadOnlyDictionary<string, ConflictAction> ConflictDecisions { get; init; } =
         new Dictionary<string, ConflictAction>();
     public bool CreateSafetyBackup { get; init; } = true;
@@ -201,8 +207,15 @@ public sealed class RestoreReport
 {
     public bool Success { get; set; }
     public bool Cancelled { get; set; }
+    /// <summary>Destination directory names actually restored (after any AddAsNew remapping).</summary>
     public List<string> RestoredProfiles { get; } = new();
     public List<string> SkippedProfiles { get; } = new();
+    /// <summary>Original directory in the backup -> directory it was restored as.
+    /// Identity for normal restores; differs for AddAsNew (e.g. "Default" -> "Profile 2").</summary>
+    public Dictionary<string, string> RestoredDirectoryMap { get; } =
+        new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Human-readable remap lines, e.g. "Default → Profile 2 (Person Name)".</summary>
+    public List<string> RemappedProfiles { get; } = new();
     public long FileCount { get; set; }
     public long BytesRestored { get; set; }
     public string? SafetyBackupPath { get; set; }

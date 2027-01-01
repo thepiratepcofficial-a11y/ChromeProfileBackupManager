@@ -16,6 +16,15 @@ namespace ChromeProfileBackup.Core;
 ///    same entry replaced, never a duplicate.
 ///  - Destination has no Local State (fresh Windows): use the backed-up Local State,
 ///    pruned so info_cache contains only the restored profiles.
+///  - AddAsNew remapping: a restored profile may land in a different directory than in
+///    the backup (original -> destination map). Its backed-up info_cache entry (name /
+///    user_name / avatar / account fields) is registered under the NEW directory key;
+///    existing destination entries are never touched. Directory references
+///    (last_used / last_active_profiles / profiles_order) are remapped only where they
+///    point at restored profiles, cleaned of profiles that no longer exist, and — when
+///    merging into an existing destination — the destination's own last_used /
+///    last_active_profiles are kept (restored profiles are appended to profiles_order
+///    only, so Chrome does not suddenly open every restored profile on next launch).
 /// </summary>
 public static class LocalStateService
 {
@@ -71,6 +80,19 @@ public static class LocalStateService
         string destinationUserDataPath,
         byte[] backupLocalStateBytes,
         IReadOnlyList<string> restoredDirectories,
+        bool keepBackupOsCryptWhenNoDestination) =>
+        MergeForRestore(destinationUserDataPath, backupLocalStateBytes,
+            restoredDirectories.ToDictionary(d => d, d => d, StringComparer.OrdinalIgnoreCase),
+            keepBackupOsCryptWhenNoDestination);
+
+    /// <summary>
+    /// Mapping form: <paramref name="restoredMap"/> is original directory (in the backup)
+    /// -> destination directory actually restored as (differs for AddAsNew remapping).
+    /// </summary>
+    public static string MergeForRestore(
+        string destinationUserDataPath,
+        byte[] backupLocalStateBytes,
+        IReadOnlyDictionary<string, string> restoredMap,
         bool keepBackupOsCryptWhenNoDestination)
     {
         Directory.CreateDirectory(destinationUserDataPath);
@@ -93,7 +115,7 @@ public static class LocalStateService
                 // Never silently destroy a destination file we cannot parse: keep a copy beside it.
                 var aside = destPath + ".unreadable-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
                 File.Copy(destPath, aside, overwrite: false);
-                destRoot = PrunedCopy(backupRoot, restoredDirectories, keepBackupOsCryptWhenNoDestination);
+                destRoot = PrunedCopy(backupRoot, restoredMap, keepBackupOsCryptWhenNoDestination);
                 action = $"Destination Local State could not be parsed ({ex.Message}); it was kept as " +
                          $"'{Path.GetFileName(aside)}' and the backed-up Local State (pruned to restored profiles) was used instead.";
                 WriteAtomic(destPath, destRoot);
@@ -101,18 +123,22 @@ public static class LocalStateService
             }
 
             var destCache = GetInfoCache(destRoot, create: true)!;
-            foreach (var dir in restoredDirectories)
+            foreach (var (originalDir, destDir) in restoredMap)
             {
-                if (backupCache != null && TryGetEntry(backupCache, dir, out var entry))
-                    destCache[dir] = entry!.DeepClone();   // replace same-dir entry: no duplicates
-                else if (!destCache.ContainsKey(dir))
-                    destCache[dir] = MinimalEntry(dir);    // folder restored but no registration in backup: register it so Chrome shows it
+                // Register the backed-up entry (name/avatar/account) under the directory it
+                // was actually restored as. For AddAsNew that is a fresh key, so the existing
+                // profile's entry is untouched; for Overwrite it replaces the same key —
+                // never a duplicate either way.
+                if (backupCache != null && TryGetEntry(backupCache, originalDir, out var entry))
+                    destCache[destDir] = entry!.DeepClone();
+                else if (!destCache.ContainsKey(destDir))
+                    destCache[destDir] = MinimalEntry(destDir);   // folder restored but no registration in backup: register it so Chrome shows it
             }
-            FixLastUsedAndOrder(destRoot, destCache, restoredDirectories);
+            FixReferences(destRoot, destCache, restoredMap, isPrunedBackupCopy: false);
         }
         else
         {
-            destRoot = PrunedCopy(backupRoot, restoredDirectories, keepBackupOsCryptWhenNoDestination);
+            destRoot = PrunedCopy(backupRoot, restoredMap, keepBackupOsCryptWhenNoDestination);
             action = "No Local State at the destination (fresh Chrome data): the backed-up Local State was restored, " +
                      "pruned to the restored profiles" +
                      (keepBackupOsCryptWhenNoDestination
@@ -124,49 +150,88 @@ public static class LocalStateService
         return action;
     }
 
-    private static JsonObject PrunedCopy(JsonObject backupRoot, IReadOnlyList<string> dirs, bool keepOsCrypt)
+    private static JsonObject PrunedCopy(JsonObject backupRoot,
+        IReadOnlyDictionary<string, string> restoredMap, bool keepOsCrypt)
     {
         var root = (JsonObject)backupRoot.DeepClone();
-        var cache = GetInfoCache(root, create: true)!;
-        var keep = new HashSet<string>(dirs, StringComparer.OrdinalIgnoreCase);
-        foreach (var key in cache.Select(kv => kv.Key).ToList())
-            if (!keep.Contains(key)) cache.Remove(key);
-        foreach (var dir in dirs)
-            if (!cache.ContainsKey(dir)) cache[dir] = MinimalEntry(dir);
+        var oldCache = GetInfoCache(root, create: true)!;
+        // Rebuild info_cache with only the restored profiles, keyed by the directory each
+        // was restored as (AddAsNew remapping included), entries cloned from the backup.
+        var cache = new JsonObject();
+        foreach (var (originalDir, destDir) in restoredMap)
+        {
+            cache[destDir] = TryGetEntry(oldCache, originalDir, out var entry)
+                ? entry!.DeepClone()
+                : MinimalEntry(destDir);
+        }
+        ((JsonObject)root["profile"]!)["info_cache"] = cache;
 
         if (!keepOsCrypt && root["os_crypt"] is JsonObject osCrypt)
             osCrypt.Remove("encrypted_key");   // DPAPI blob from another Windows user can never decrypt here
 
-        FixLastUsedAndOrder(root, cache, dirs);
+        FixReferences(root, cache, restoredMap, isPrunedBackupCopy: true);
         return root;
     }
 
-    private static void FixLastUsedAndOrder(JsonObject root, JsonObject cache, IReadOnlyList<string> restored)
+    /// <summary>
+    /// Repairs directory references in profile.* after a restore:
+    ///  - last_used: in a pruned backup copy it is remapped when it pointed at a restored
+    ///    profile; when merging into an existing destination the destination's own
+    ///    last_used is kept. Either way it must point at a registered profile.
+    ///  - last_active_profiles: pruned copy -> remapped to restored directories only;
+    ///    merge -> destination list cleaned, restored profiles NOT added (Chrome would
+    ///    open a window for each on next launch).
+    ///  - profiles_order: cleaned of unknown/duplicate entries; restored profiles appended
+    ///    (remapped in a pruned copy) so the picker lists them.
+    /// </summary>
+    private static void FixReferences(JsonObject root, JsonObject cache,
+        IReadOnlyDictionary<string, string> restoredMap, bool isPrunedBackupCopy)
     {
         if (root["profile"] is not JsonObject profile) return;
+        var restoredDestDirs = restoredMap.Values.ToList();
+
+        string? Remap(string? dir) =>
+            dir != null && restoredMap.TryGetValue(dir, out var dest) ? dest : dir;
 
         // last_used must point at a profile that exists, or Chrome may open a blank one.
         var lastUsed = profile["last_used"]?.GetValue<string>();
+        if (isPrunedBackupCopy) lastUsed = Remap(lastUsed);
         if (string.IsNullOrEmpty(lastUsed) || !cache.ContainsKey(lastUsed))
-            profile["last_used"] = restored.FirstOrDefault(d => cache.ContainsKey(d))
-                                   ?? cache.Select(kv => kv.Key).FirstOrDefault() ?? "Default";
+            lastUsed = restoredDestDirs.FirstOrDefault(d => cache.ContainsKey(d))
+                       ?? cache.Select(kv => kv.Key).FirstOrDefault() ?? "Default";
+        profile["last_used"] = lastUsed;
 
-        // profiles_order (when present) must not reference profiles that do not exist,
-        // and restored profiles should be listed.
+        if (profile["last_active_profiles"] is JsonArray active)
+        {
+            var cleaned = CleanDirList(active, cache,
+                isPrunedBackupCopy ? Remap : null, append: Array.Empty<string>());
+            // A pruned copy whose active list ends up empty should still open something.
+            if (isPrunedBackupCopy && cleaned.Count == 0) cleaned.Add(lastUsed);
+            profile["last_active_profiles"] = cleaned;
+        }
+
         if (profile["profiles_order"] is JsonArray order)
         {
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var cleaned = new JsonArray();
-            foreach (var item in order)
-            {
-                var s = item?.GetValue<string>();
-                if (!string.IsNullOrEmpty(s) && cache.ContainsKey(s) && seen.Add(s))
-                    cleaned.Add(s);
-            }
-            foreach (var dir in restored)
-                if (cache.ContainsKey(dir) && seen.Add(dir)) cleaned.Add(dir);
-            profile["profiles_order"] = cleaned;
+            profile["profiles_order"] = CleanDirList(order, cache,
+                isPrunedBackupCopy ? Remap : null, append: restoredDestDirs);
         }
+    }
+
+    private static JsonArray CleanDirList(JsonArray source, JsonObject cache,
+        Func<string?, string?>? remap, IReadOnlyList<string> append)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cleaned = new JsonArray();
+        foreach (var item in source)
+        {
+            var s = item?.GetValue<string>();
+            if (remap != null) s = remap(s);
+            if (!string.IsNullOrEmpty(s) && cache.ContainsKey(s) && seen.Add(s))
+                cleaned.Add(s);
+        }
+        foreach (var dir in append)
+            if (cache.ContainsKey(dir) && seen.Add(dir)) cleaned.Add(dir);
+        return cleaned;
     }
 
     private static JsonObject? GetInfoCache(JsonObject root, bool create)
