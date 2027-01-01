@@ -117,8 +117,7 @@ public static class ElevatedBackup
         {
             var startInfo = new ProcessStartInfo
             {
-                FileName = Environment.ProcessPath
-                           ?? throw new InvalidOperationException("Could not locate this app's exe."),
+                FileName = HelperExePath(),
                 // ArgumentList: correct quoting even when the Windows username / temp
                 // path contains spaces or Unicode (e.g. C:\Users\Isaac PC\...).
                 UseShellExecute = true,   // required for the runas (UAC) verb
@@ -179,6 +178,34 @@ public static class ElevatedBackup
             try { Directory.Delete(workDir, recursive: true); } catch { }
             helper?.Dispose();
         }
+    }
+
+    /// <summary>
+    /// Path used to relaunch this exe as the elevated helper.
+    /// Normal install: our own exe path. Microsoft Store (MSIX) install:
+    /// Environment.ProcessPath points inside C:\Program Files\WindowsApps,
+    /// which cannot be launched directly with the runas verb reliably, so use
+    /// the app execution alias declared in store/AppxManifest.xml
+    /// (%LOCALAPPDATA%\Microsoft\WindowsApps\ChromeProfileBackup.exe), which
+    /// activates the packaged app. Job/progress/result/cancel files live in
+    /// %TEMP% and the password pipe is a same-user named pipe, so both work
+    /// unchanged in the packaged context (file/registry write virtualization
+    /// is disabled in the Store manifest, so the helper writes the real
+    /// Chrome folders and registry, never a package-private copy).
+    /// </summary>
+    private static string HelperExePath()
+    {
+        var processPath = Environment.ProcessPath
+            ?? throw new InvalidOperationException("Could not locate this app's exe.");
+        bool packaged = processPath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase);
+        if (packaged)
+        {
+            var alias = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Microsoft", "WindowsApps", "ChromeProfileBackup.exe");
+            if (File.Exists(alias)) return alias;
+        }
+        return processPath;
     }
 
     private static long ReadProgress(string path, long offset, IProgress<OperationProgress>? progress)
