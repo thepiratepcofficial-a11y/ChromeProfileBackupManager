@@ -1,4 +1,4 @@
-# Installation instructions — Chrome Profile Backup & Restore Manager v0.1.1
+# Installation instructions — Chrome Profile Backup & Restore Manager v0.1.2
 
 ## Requirements
 
@@ -12,7 +12,7 @@ self-contained build.
 
 ## Install
 
-1. Download **`ChromeProfileBackup-Setup-v0.1.1.exe`**.
+1. Download **`ChromeProfileBackup-Setup-v0.1.2.exe`**.
 2. Double-click it. It installs per-user (no administrator password needed)
    into `%LOCALAPPDATA%\Programs\ChromeProfileBackupManager`.
 3. Optional ticks: desktop shortcut, and ".cpb files open with this app".
@@ -20,7 +20,7 @@ self-contained build.
    under "Chrome Profile Backup & Restore Manager".
 
 If Windows SmartScreen or Smart App Control warns about the unsigned
-installer, that is because v0.1.1 is not code-signed yet. Only continue if
+installer, that is because v0.1.2 is not code-signed yet. Only continue if
 you got the file from a source you trust.
 
 ## First run

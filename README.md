@@ -1,6 +1,6 @@
 # Chrome Profile Backup & Restore Manager
 
-**Version 0.1.1** · Windows 10 / 11 (64-bit) · C# .NET 8 WinForms
+**Version 0.1.2** · Windows 10 / 11 (64-bit) · C# .NET 8 WinForms
 
 Back up **100+ Google Chrome profiles** into one package and restore them on a
 fresh Windows installation so every profile appears in Chrome's profile picker
@@ -44,14 +44,22 @@ profiles (different Gmail accounts) and reinstall Windows.
 - **AES-256 encryption (recommended, on by default)** — password-protected
   package (PBKDF2-HMAC-SHA256, 600,000 iterations, chunked AES-GCM).
   The password is never stored. Unencrypted packages show a strong warning.
-- **Restore that registers profiles** — restores original folders and
-  *merges* the backed-up `profile.info_cache` registrations into the
-  destination `Local State` (preserving the destination's settings and
-  encryption key, never creating duplicates). On a fresh Windows the backed-up
-  `Local State` is restored pruned to the selected profiles.
-- **No silent overwrites** — existing profile folders require an explicit
-  Skip/Overwrite choice; a safety backup of the existing `Local State` and
-  overwritten profiles is created first (default on).
+- **Restore that registers profiles** — restores profile folders (original
+  directory names, or a fresh `Profile N` when added beside existing
+  profiles) and *merges* the backed-up `profile.info_cache` registrations
+  into the destination `Local State` under the directory each profile was
+  restored as (preserving the destination's settings, encryption key and
+  existing profiles, never creating duplicates). On a fresh Windows the
+  backed-up `Local State` is restored pruned to the selected profiles.
+- **Restore beside existing profiles (Add as new, recommended)** — restoring
+  on a PC that already has Chrome profiles (e.g. its own logged-in `Default`)
+  no longer forces overwrite-or-skip: colliding backup profiles are restored
+  under the next free `Profile N` folder with their original name/avatar/
+  account, so **existing and restored profiles both appear** in Chrome's
+  profile picker and nothing existing is touched. Overwrite and Skip remain
+  available as explicit choices; a safety backup of the existing
+  `Local State` and any overwritten profiles is created first (default on).
+  Nothing is ever overwritten silently.
 - **Backup History** — list packages, open location, verify (full checksum),
   view contents, delete, restore.
 - **Optional registry module (off by default)** — Chrome User Data + Local
@@ -77,7 +85,7 @@ Everything is processed **locally**; nothing is uploaded anywhere.
 
 ## Install
 
-Download `ChromeProfileBackup-Setup-v0.1.1.exe` and run it (per-user install,
+Download `ChromeProfileBackup-Setup-v0.1.2.exe` and run it (per-user install,
 no administrator needed). See [INSTALL.md](INSTALL.md).
 Unsigned builds may trigger a Windows SmartScreen / Smart App Control warning
 until the app is code-signed — only install builds you trust.
@@ -94,7 +102,7 @@ dotnet publish src/ChromeProfileBackup.App -c Release -r win-x64 --self-containe
 
 CI (`.github/workflows/build.yml`, windows-latest) runs the Core tests,
 publishes the self-contained app, compiles the Inno Setup installer and
-uploads `ChromeProfileBackup-Setup-v0.1.1.exe` as an artifact.
+uploads `ChromeProfileBackup-Setup-v0.1.2.exe` as an artifact.
 
 ## Layout
 
