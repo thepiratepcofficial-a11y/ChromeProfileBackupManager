@@ -1,6 +1,6 @@
 # Chrome Profile Backup & Restore Manager
 
-**Version 0.1.0** · Windows 10 / 11 (64-bit) · C# .NET 8 WinForms
+**Version 0.1.1** · Windows 10 / 11 (64-bit) · C# .NET 8 WinForms
 
 Back up **100+ Google Chrome profiles** into one package and restore them on a
 fresh Windows installation so every profile appears in Chrome's profile picker
@@ -16,8 +16,26 @@ profiles (different Gmail accounts) and reinstall Windows.
   are excluded. No profile-count limit.
 - **Select one, many, or all** — search, sort by name/size, Select All /
   Deselect All, detected/selected/estimated-size counts.
+- **Live backup — Chrome can stay open (default)** — a Windows Volume
+  Shadow Copy snapshot of the User Data volume is taken (one admin/UAC
+  prompt; the app itself normally runs without admin) and files are copied
+  from the snapshot, point-in-time consistent, while you keep working.
+  The snapshot is always deleted afterwards. If the snapshot is unavailable
+  or the prompt is declined, you may explicitly confirm a shared-read
+  fallback copy (recent data may be missing / a database may be
+  inconsistent — the package is marked `live-shared-copy`). Or choose
+  **Closed-Chrome backup** for the most consistent result with no admin.
+  Restore still requires Chrome closed (Chrome would overwrite restored
+  data when it exits).
+- **Auto destination drive** — the backup folder is auto-selected on an
+  **external/removable drive first, then another partition** of the same
+  disk (`<drive>:\ChromeProfileBackups`), never silently on the Windows/
+  Chrome drive, where a reinstall or drive failure would take the backup
+  with it. A folder you browse/type yourself is never overridden;
+  "Auto-select best drive" re-picks on demand.
 - **Pre-backup health check** — profiles accessible, incomplete profiles
-  flagged, destination + temp disk space, Chrome-closed check, final
+  flagged, destination drive + free space (same-drive destination warns,
+  insufficient space blocks), temp disk space, Chrome-closed check, final
   confirmation summary.
 - **One `.cpb` package** — selected profile folders with original directory
   names/structure **plus the mandatory `Local State` file**, a manifest with
@@ -53,12 +71,13 @@ undecryptable — this app preserves the files exactly, but you should expect to
 extensions, settings and profile names/avatars are preserved as files.
 
 Also: if you encrypt a backup and forget the password, nobody can open it.
-Close Chrome before backup/restore — the app never closes Chrome for you.
+Live backup works with Chrome open; restore needs Chrome closed. The app
+never closes Chrome for you.
 Everything is processed **locally**; nothing is uploaded anywhere.
 
 ## Install
 
-Download `ChromeProfileBackup-Setup-v0.1.0.exe` and run it (per-user install,
+Download `ChromeProfileBackup-Setup-v0.1.1.exe` and run it (per-user install,
 no administrator needed). See [INSTALL.md](INSTALL.md).
 Unsigned builds may trigger a Windows SmartScreen / Smart App Control warning
 until the app is code-signed — only install builds you trust.
@@ -75,7 +94,7 @@ dotnet publish src/ChromeProfileBackup.App -c Release -r win-x64 --self-containe
 
 CI (`.github/workflows/build.yml`, windows-latest) runs the Core tests,
 publishes the self-contained app, compiles the Inno Setup installer and
-uploads `ChromeProfileBackup-Setup-v0.1.0.exe` as an artifact.
+uploads `ChromeProfileBackup-Setup-v0.1.1.exe` as an artifact.
 
 ## Layout
 
