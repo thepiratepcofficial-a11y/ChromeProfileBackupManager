@@ -250,7 +250,7 @@ try
         CheckChromeRunning = false,
         TempFolder = root,
     });
-    Check(!restoreUndecided.Success && restoreUndecided.Errors.Any(e => e.Contains("no Skip/Overwrite")),
+    Check(!restoreUndecided.Success && restoreUndecided.Errors.Any(e => e.Contains("no Add-as-new/Skip/Overwrite")),
         "undecided conflict aborts restore");
     Check(File.Exists(Path.Combine(existingDest, "Profile 1", "ONLY-IN-EXISTING.txt")),
         "nothing changed after aborted restore");
@@ -305,6 +305,223 @@ try
     var afterOverwriteRegs = LocalStateService.ReadRegistrations(Path.Combine(existingDest, "Local State"));
     Check(afterOverwriteRegs.Count == 4 && afterOverwriteRegs["Profile 1"].Name == "Person 1",
         "overwrite updates registration, still no duplicates");
+
+    // ---------- Restore AddAsNew remapping (v0.1.2): merge beside existing profiles ----------
+    Section("Restore AddAsNew: Default + Profile 1 into a PC that already has both");
+
+    // Allocation: next after destination max, gaps not reused, registrations count,
+    // reserved plan names skipped only when the candidate lands on them.
+    var allocDest = Path.Combine(root, "Alloc", "User Data");
+    Directory.CreateDirectory(Path.Combine(allocDest, "Profile 1"));
+    Directory.CreateDirectory(Path.Combine(allocDest, "Profile 3"));   // gap at Profile 2
+    File.WriteAllText(Path.Combine(allocDest, "Local State"), new JsonObject
+    {
+        ["profile"] = new JsonObject
+        {
+            ["info_cache"] = new JsonObject
+            {
+                ["Profile 7"] = new JsonObject { ["name"] = "Registered Only" },
+            },
+        },
+    }.ToJsonString());
+    Check(RestoreEngine.AllocateProfileDirectory(allocDest) == "Profile 8",
+        "allocation starts after destination max incl. registrations, gap not reused");
+    Check(RestoreEngine.AllocateProfileDirectory(allocDest, new[] { "Profile 8" }) == "Profile 9",
+        "allocation skips a reserved candidate name");
+    Check(RestoreEngine.AllocateProfileDirectory(allocDest, new[] { "Profile 42" }) == "Profile 8",
+        "reserved high number does not push allocation up");
+
+    // Main scenario: 2nd PC already has Default + Profile 1 (logged in), backup has both.
+    var secondPc = Path.Combine(root, "SecondPc", "User Data");
+    foreach (var dir in new[] { "Default", "Profile 1" })
+    {
+        Directory.CreateDirectory(Path.Combine(secondPc, dir));
+        File.WriteAllText(Path.Combine(secondPc, dir, "Preferences"), "{\"existing\":true}");
+        File.WriteAllText(Path.Combine(secondPc, dir, "ONLY-ON-SECOND-PC.txt"), "keep " + dir);
+    }
+    File.WriteAllText(Path.Combine(secondPc, "Local State"), new JsonObject
+    {
+        ["os_crypt"] = new JsonObject { ["encrypted_key"] = "U0VDT05ELVBD" },
+        ["profile"] = new JsonObject
+        {
+            ["info_cache"] = new JsonObject
+            {
+                ["Default"] = new JsonObject { ["name"] = "Existing Default", ["user_name"] = "mine@example.com" },
+                ["Profile 1"] = new JsonObject { ["name"] = "Existing One", ["user_name"] = "one@example.com" },
+            },
+            ["last_used"] = "Default",
+            ["last_active_profiles"] = new JsonArray("Default"),
+            ["profiles_order"] = new JsonArray("Default", "Profile 1"),
+        },
+    }.ToJsonString());
+
+    var restoreAddNew = await RestoreEngine.RestoreAsync(new RestoreOptions
+    {
+        PackagePath = pkgEnc,
+        Password = "correct horse battery staple",
+        DestinationUserDataPath = secondPc,
+        SelectedDirectories = new[] { "Default", "Profile 1" },
+        ConflictDecisions = new Dictionary<string, ConflictAction>
+        {
+            ["Default"] = ConflictAction.AddAsNew,
+            ["Profile 1"] = ConflictAction.AddAsNew,
+        },
+        CheckChromeRunning = false,
+        TempFolder = root,
+    });
+    Check(restoreAddNew.Success, $"AddAsNew restore success ({string.Join("; ", restoreAddNew.Errors)})");
+    Check(restoreAddNew.RestoredDirectoryMap.TryGetValue("Default", out var mapDefault) && mapDefault == "Profile 2",
+        "backup Default remapped to Profile 2");
+    Check(restoreAddNew.RestoredDirectoryMap.TryGetValue("Profile 1", out var mapP1) && mapP1 == "Profile 3",
+        "backup Profile 1 remapped to Profile 3");
+    Check(restoreAddNew.RemappedProfiles.Count == 2, "report lists both remappings");
+    Check(File.Exists(Path.Combine(secondPc, "Default", "ONLY-ON-SECOND-PC.txt")) &&
+          File.Exists(Path.Combine(secondPc, "Profile 1", "ONLY-ON-SECOND-PC.txt")),
+        "existing profiles on 2nd PC untouched");
+    Check(File.ReadAllText(Path.Combine(secondPc, "Profile 2", "Bookmarks")).Contains("BM 0") &&
+          File.ReadAllText(Path.Combine(secondPc, "Profile 3", "Bookmarks")).Contains("BM 1"),
+        "restored content landed in the new folders");
+    var secondRegs = LocalStateService.ReadRegistrations(Path.Combine(secondPc, "Local State"));
+    Check(secondRegs.Count == 4, $"2 existing + 2 restored registrations, no duplicates (got {secondRegs.Count})");
+    Check(secondRegs["Default"].Name == "Existing Default" && secondRegs["Profile 1"].Name == "Existing One",
+        "existing registrations preserved");
+    Check(secondRegs["Profile 2"].Name == "Person 0" && secondRegs["Profile 2"].UserName == "person0@example.com" &&
+          secondRegs["Profile 3"].Name == "Person 1" && secondRegs["Profile 3"].UserName == "person1@example.com",
+        "restored profiles registered under new dirs with original names/accounts");
+    var secondLs = JsonNode.Parse(File.ReadAllText(Path.Combine(secondPc, "Local State"))) as JsonObject;
+    Check(secondLs?["profile"]?["last_used"]?.GetValue<string>() == "Default",
+        "destination last_used kept on merge");
+    var order = (secondLs?["profile"]?["profiles_order"] as JsonArray)?
+        .Select(n => n?.GetValue<string>()).ToList();
+    Check(order != null && order.SequenceEqual(new[] { "Default", "Profile 1", "Profile 2", "Profile 3" }),
+        "profiles_order keeps existing order, restored appended");
+    var active = (secondLs?["profile"]?["last_active_profiles"] as JsonArray)?
+        .Select(n => n?.GetValue<string>()).ToList();
+    Check(active != null && active.SequenceEqual(new[] { "Default" }),
+        "last_active_profiles unchanged on merge (Chrome will not open all restored)");
+    Check(secondLs?["os_crypt"]?["encrypted_key"]?.GetValue<string>() == "U0VDT05ELVBD",
+        "destination os_crypt preserved on AddAsNew merge");
+    Check(restoreAddNew.SafetyBackupPath != null &&
+          File.Exists(Path.Combine(restoreAddNew.SafetyBackupPath, "Local State")) &&
+          !Directory.Exists(Path.Combine(restoreAddNew.SafetyBackupPath, "Default")),
+        "safety backup holds Local State, existing profiles not copied (nothing overwritten)");
+
+    // Mixed: one collision remapped, non-colliding profiles keep original directories.
+    var mixedDest = Path.Combine(root, "Mixed", "User Data");
+    Directory.CreateDirectory(Path.Combine(mixedDest, "Profile 1"));
+    File.WriteAllText(Path.Combine(mixedDest, "Profile 1", "ONLY-IN-EXISTING.txt"), "keep me");
+    File.WriteAllText(Path.Combine(mixedDest, "Local State"), new JsonObject
+    {
+        ["profile"] = new JsonObject
+        {
+            ["info_cache"] = new JsonObject
+            {
+                ["Profile 1"] = new JsonObject { ["name"] = "Existing One" },
+            },
+            ["last_used"] = "Profile 1",
+        },
+    }.ToJsonString());
+    var restoreMixed = await RestoreEngine.RestoreAsync(new RestoreOptions
+    {
+        PackagePath = pkgEnc,
+        Password = "correct horse battery staple",
+        DestinationUserDataPath = mixedDest,
+        SelectedDirectories = subset,   // Default, Profile 1 (collides), Profile 42
+        ConflictDecisions = new Dictionary<string, ConflictAction>
+            { ["Profile 1"] = ConflictAction.AddAsNew },
+        CheckChromeRunning = false,
+        TempFolder = root,
+    });
+    Check(restoreMixed.Success, $"mixed AddAsNew restore success ({string.Join("; ", restoreMixed.Errors)})");
+    Check(restoreMixed.RestoredDirectoryMap["Default"] == "Default" &&
+          restoreMixed.RestoredDirectoryMap["Profile 42"] == "Profile 42" &&
+          restoreMixed.RestoredDirectoryMap["Profile 1"] == "Profile 2",
+        "mixed: non-colliding keep original dirs, colliding remapped to Profile 2");
+    Check(File.Exists(Path.Combine(mixedDest, "Profile 1", "ONLY-IN-EXISTING.txt")) &&
+          Directory.Exists(Path.Combine(mixedDest, "Default")) &&
+          Directory.Exists(Path.Combine(mixedDest, "Profile 42")),
+        "mixed: existing untouched, others restored beside it");
+    var mixedRegs = LocalStateService.ReadRegistrations(Path.Combine(mixedDest, "Local State"));
+    Check(mixedRegs.Count == 4 && mixedRegs["Profile 1"].Name == "Existing One" &&
+          mixedRegs["Profile 2"].Name == "Person 1" && mixedRegs["Default"].Name == "Person 0",
+        "mixed: registrations correct, no duplicates");
+
+    // Preferences absolute-path rewrite on remap.
+    var remapSource = Path.Combine(root, "RemapSource", "User Data");
+    var remapProfile = Path.Combine(remapSource, "Default");
+    Directory.CreateDirectory(remapProfile);
+    File.WriteAllText(Path.Combine(remapProfile, "Preferences"),
+        JsonSerializer.Serialize(new
+        {
+            profile = new { name = "Remap Person" },
+            download = new { default_directory = Path.Combine(remapProfile, "Downloads") },
+        }));
+    File.WriteAllText(Path.Combine(remapProfile, "Secure Preferences"),
+        "{\"extensions\":{\"settings\":{\"abc\":{\"path\":\"" +
+        remapProfile.Replace("\\", "/") + "/Extensions/abc\"}}}}");
+    File.WriteAllText(Path.Combine(remapProfile, "Bookmarks"), "{\"roots\":{}}");
+    File.WriteAllText(Path.Combine(remapSource, "Local State"), new JsonObject
+    {
+        ["profile"] = new JsonObject
+        {
+            ["info_cache"] = new JsonObject
+            {
+                ["Default"] = new JsonObject
+                {
+                    ["name"] = "Remap Person",
+                    ["user_name"] = "remap@example.com",
+                    ["avatar_icon"] = "chrome://theme/IDR_PROFILE_AVATAR_7",
+                },
+            },
+            ["last_used"] = "Default",
+        },
+    }.ToJsonString());
+    var pkgRemap = Path.Combine(root, "remap.cpb");
+    var backupRemap = await BackupEngine.CreateBackupAsync(new BackupOptions
+    {
+        UserDataPath = remapSource,
+        SelectedDirectories = new[] { "Default" },
+        DestinationFile = pkgRemap,
+        VerifyAfter = VerifyMode.None,
+        CheckChromeRunning = false,
+    });
+    Check(backupRemap.Success, "remap-source backup success");
+    var remapDest = Path.Combine(root, "RemapDest", "User Data");
+    Directory.CreateDirectory(Path.Combine(remapDest, "Default"));
+    File.WriteAllText(Path.Combine(remapDest, "Default", "ONLY-IN-EXISTING.txt"), "keep me");
+    File.WriteAllText(Path.Combine(remapDest, "Local State"), new JsonObject
+    {
+        ["profile"] = new JsonObject
+        {
+            ["info_cache"] = new JsonObject
+            {
+                ["Default"] = new JsonObject { ["name"] = "Existing Default" },
+            },
+            ["last_used"] = "Default",
+        },
+    }.ToJsonString());
+    var restoreRemap = await RestoreEngine.RestoreAsync(new RestoreOptions
+    {
+        PackagePath = pkgRemap,
+        DestinationUserDataPath = remapDest,
+        SelectedDirectories = new[] { "Default" },
+        ConflictDecisions = new Dictionary<string, ConflictAction>
+            { ["Default"] = ConflictAction.AddAsNew },
+        CheckChromeRunning = false,
+        TempFolder = root,
+    });
+    Check(restoreRemap.Success && restoreRemap.RestoredDirectoryMap["Default"] == "Profile 1",
+        $"remap restore lands in Profile 1 ({string.Join("; ", restoreRemap.Errors)})");
+    var remappedPrefs = File.ReadAllText(Path.Combine(remapDest, "Profile 1", "Preferences"));
+    Check(remappedPrefs.Contains(Path.Combine(remapDest, "Profile 1")) &&
+          !remappedPrefs.Contains(remapProfile),
+        "Preferences absolute old-folder path rewritten to new folder");
+    Check(File.Exists(Path.Combine(remapDest, "Default", "ONLY-IN-EXISTING.txt")),
+        "remap: existing Default untouched");
+    var remapRegs = LocalStateService.ReadRegistrations(Path.Combine(remapDest, "Local State"));
+    Check(remapRegs.Count == 2 && remapRegs["Profile 1"].Name == "Remap Person" &&
+          remapRegs["Profile 1"].AvatarIcon == "chrome://theme/IDR_PROFILE_AVATAR_7",
+        "remap: name/avatar registered under new directory");
 
     // ---------- Corruption detection ----------
     Section("Verification catches corruption");
