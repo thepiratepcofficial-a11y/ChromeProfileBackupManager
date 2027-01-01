@@ -5,7 +5,7 @@ public static class AppInfo
 {
     public const string Name = "Chrome Profile Backup & Restore Manager";
     public const string ShortName = "ChromeProfileBackup";
-    public const string Version = "0.1.4";
+    public const string Version = "0.1.5";
     public const string PackageExtension = ".cpb";
     public const int PackageFormatVersion = 1;
 }
@@ -35,6 +35,9 @@ public sealed class ChromeProfileInfo
     public DateTime? LastModifiedUtc { get; set; }
     public bool HasPreferences { get; set; }
     public bool HasBookmarks { get; set; }
+    /// <summary>Signed-in Chrome keeps bookmarks in "Account Bookmarks" (shown only
+    /// while signed in); restore merges them into local Bookmarks.</summary>
+    public bool HasAccountBookmarks { get; set; }
     public bool HasHistory { get; set; }
     public string? GoogleProfilePicturePath { get; set; }
     public List<string> Issues { get; } = new();
@@ -89,6 +92,9 @@ public sealed class ManifestProfile
     /// (v0.1.4+; null in older packages = not counted). 0 can mean the source
     /// profile genuinely had no Bookmarks file / no bookmarks.</summary>
     public int? BookmarkCount { get; set; }
+    /// <summary>Bookmarks counted in "Account Bookmarks" at backup time (v0.1.5+;
+    /// null in older packages). Merged into local Bookmarks on restore.</summary>
+    public int? AccountBookmarkCount { get; set; }
 }
 
 public sealed class ManifestFile
@@ -261,6 +267,10 @@ public sealed class RestoreReport
     /// <summary>Bookmarks recounted in each restored folder, keyed by destination
     /// directory — proves what actually landed ("128 restored" vs "0, none in backup").</summary>
     public Dictionary<string, int> RestoredBookmarkCounts { get; } =
+        new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Account bookmarks merged into local Bookmarks per destination
+    /// directory (so they show without signing in).</summary>
+    public Dictionary<string, int> MergedAccountBookmarkCounts { get; } =
         new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Human-readable per-profile bookmark lines for dialog/report.</summary>
     public List<string> BookmarkSummary { get; } = new();

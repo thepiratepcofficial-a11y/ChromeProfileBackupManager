@@ -51,5 +51,11 @@ public static class LoginTransferHelp
         "Repeat per profile; each profile has its own passwords. If you do not " +
         "see Import, update Chrome to the latest version first.\n\n" +
         "Cookies/Gmail sessions cannot be transferred this way — signing in once " +
-        "per profile is the supported route for those.";
+        "per profile is the supported route for those.\n\n" +
+        "Account vs device files (checked): account bookmarks ARE merged into " +
+        "the local Bookmarks file on restore, so bookmarks show without login. " +
+        "\"Login Data For Account\" (account passwords) and \"Account Web Data\" " +
+        "(account autofill) are encrypted databases tied to the old Windows " +
+        "user — this app does not extract them; passwords move by the official " +
+        "CSV transfer above and autofill returns after sign-in/sync.";
 }

@@ -559,6 +559,26 @@ public static class RestoreEngine
                 log.Line($"Registry backup files extracted for optional import: {report.RegistryEntriesExtracted.Count}");
             }
 
+            // ---- Merge account bookmarks into local Bookmarks ----
+            // Signed-in Chrome keeps bookmarks in "Account Bookmarks", shown only
+            // while signed in; merging makes them show WITHOUT login (owner test:
+            // bar was empty until sign-in, then everything appeared).
+            foreach (var dir in toRestore)
+            {
+                var destDir = plan[dir];
+                var path = Path.Combine(options.DestinationUserDataPath, destDir);
+                if (!Directory.Exists(path)) continue;
+                var merge = BookmarksMerge.MergeAccountIntoLocal(path);
+                if (merge.Added > 0)
+                    report.MergedAccountBookmarkCounts[destDir] = merge.Added;
+                if (merge.AccountFilePresent)
+                    log.Line($"Bookmarks merge {dir} -> {destDir}: {merge.Summary} " +
+                             $"(account {merge.AccountCount}, local before {merge.LocalCountBefore}, " +
+                             $"final {merge.FinalCount}).");
+                if (merge.Error != null)
+                    report.Warnings.Add($"{dir} ({destDir}): {merge.Error}");
+            }
+
             // ---- Verify restored profiles (at their planned destination directories) ----
             foreach (var dir in toRestore)
             {
@@ -586,23 +606,33 @@ public static class RestoreEngine
                     // not appear" can be told apart from "none were in the backup".
                     var recount = BookmarksCounter.CountInProfileFolder(path);
                     report.RestoredBookmarkCounts[destDir] = recount.Count;
+                    int mergedHere = report.MergedAccountBookmarkCounts
+                        .GetValueOrDefault(destDir);
                     string bookmarkLine = recount.Count > 0
-                        ? $"{name} — {recount.Count} bookmark(s) restored"
-                        : manifestProfile.BookmarkCount == 0
+                        ? $"{name} — {recount.Count} bookmark(s) restored" +
+                          (mergedHere > 0
+                              ? $" ({mergedHere} account bookmark(s) merged — " +
+                                "bookmarks now show without login)"
+                              : "")
+                        : manifestProfile.BookmarkCount == 0 &&
+                          (manifestProfile.AccountBookmarkCount ?? 0) == 0
                             ? $"{name} — 0 bookmarks (none in backup: the source profile had " +
-                              "no Bookmarks file/bookmarks at backup time)"
+                              "no local or account bookmarks at backup time)"
                             : $"{name} — 0 bookmarks found after restore";
                     report.BookmarkSummary.Add(bookmarkLine);
                     log.Line("Bookmarks: " + bookmarkLine +
                              (manifestProfile.BookmarkCount is int inBackup
-                                 ? $" (backup recorded {inBackup})" : " (older package: not counted at backup)"));
+                                 ? $" (backup recorded {inBackup} local + " +
+                                   $"{manifestProfile.AccountBookmarkCount ?? 0} account)"
+                                 : " (older package: not counted at backup)"));
                     if (recount.Error != null)
                         report.Warnings.Add($"{name} ({destDir}): {recount.Error}");
-                    else if (manifestProfile.BookmarkCount is int expected &&
-                             expected != recount.Count)
+                    else if (manifestProfile.BookmarkCount is int expectedLocal &&
+                             recount.Count < expectedLocal)
                         report.Warnings.Add(
                             $"{name} ({destDir}): bookmark count differs — backup recorded " +
-                            $"{expected}, restored folder has {recount.Count}.");
+                            $"{expectedLocal} local bookmark(s), restored folder has " +
+                            $"{recount.Count}.");
                 }
                 else if (!report.Errors.Any(e => e.Contains(destDir)))
                 {

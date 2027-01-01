@@ -75,17 +75,24 @@ public static class HealthChecker
             {
                 accessible++;
                 var bookmarks = BookmarksCounter.CountInProfileFolder(p.FullPath);
-                if (!bookmarks.FilePresent)
+                var accountBookmarks = BookmarksCounter.CountAccountInProfileFolder(p.FullPath);
+                if (bookmarks.Count == 0 && accountBookmarks.Count == 0)
                     Add(HealthLevel.Warning,
-                        $"{dir} ({p.DisplayName}): 0 bookmarks — Bookmarks file is missing on " +
-                        "this PC, so no bookmarks will restore for this profile.");
-                else if (bookmarks.Error != null)
+                        $"{dir} ({p.DisplayName}): 0 bookmarks — no local or account " +
+                        "bookmarks found on this PC, so no bookmarks will restore " +
+                        "for this profile.");
+                else if (bookmarks.Error != null || accountBookmarks.Error != null)
                     Add(HealthLevel.Warning,
                         $"{dir} ({p.DisplayName}): bookmarks could not be counted " +
-                        $"({bookmarks.Error}). The file will still be backed up as-is.");
+                        $"({bookmarks.Error ?? accountBookmarks.Error}). The files will " +
+                        "still be backed up as-is.");
                 else
                     Add(HealthLevel.Ok,
-                        $"{dir} ({p.DisplayName}): {bookmarks.Count} bookmark(s) will be backed up.");
+                        $"{dir} ({p.DisplayName}): {bookmarks.Count} local + " +
+                        $"{accountBookmarks.Count} account bookmark(s) will be backed up" +
+                        (accountBookmarks.Count > 0
+                            ? " (account bookmarks are merged on restore so they show without login)."
+                            : "."));
                 if (p.Issues.Count > 0)
                 {
                     report.IncompleteProfiles.Add(dir);

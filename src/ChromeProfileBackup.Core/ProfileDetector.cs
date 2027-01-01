@@ -214,6 +214,7 @@ public static partial class ProfileDetector
             var prefs = Path.Combine(p.FullPath, "Preferences");
             p.HasPreferences = File.Exists(prefs);
             p.HasBookmarks = File.Exists(Path.Combine(p.FullPath, "Bookmarks"));
+            p.HasAccountBookmarks = File.Exists(Path.Combine(p.FullPath, "Account Bookmarks"));
             p.HasHistory = File.Exists(Path.Combine(p.FullPath, "History"));
             if (p.HasPreferences)
             {
@@ -225,7 +226,8 @@ public static partial class ProfileDetector
                 catch { p.Issues.Add("Preferences file is not valid JSON (profile may be corrupted)."); }
             }
             else p.Issues.Add("Preferences file is missing (incomplete profile).");
-            if (!p.HasBookmarks) p.Issues.Add("Bookmarks file is missing.");
+            if (!p.HasBookmarks && !p.HasAccountBookmarks)
+                p.Issues.Add("Bookmarks file is missing.");
             if (!p.HasHistory) p.Issues.Add("History file is missing.");
             p.LastModifiedUtc = lastMod ?? Directory.GetLastWriteTimeUtc(p.FullPath);
 

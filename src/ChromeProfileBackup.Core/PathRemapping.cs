@@ -169,7 +169,7 @@ public static class PathRemapper
     /// </summary>
     public static readonly string[] ProfileTextFiles =
     {
-        "Preferences", "Secure Preferences", "Bookmarks",
+        "Preferences", "Secure Preferences", "Bookmarks", "Account Bookmarks",
     };
 
     /// <summary>

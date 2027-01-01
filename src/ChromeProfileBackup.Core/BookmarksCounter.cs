@@ -60,9 +60,17 @@ public static class BookmarksCounter
     /// <summary>Count bookmarks in &lt;profileFolder&gt;\Bookmarks. Missing file =
     /// 0 with FilePresent false (profile genuinely had no local bookmarks file).
     /// Reads with shared access so a running Chrome does not block counting.</summary>
-    public static Result CountInProfileFolder(string profileFolder)
+    public static Result CountInProfileFolder(string profileFolder) =>
+        CountInFile(Path.Combine(profileFolder, "Bookmarks"));
+
+    /// <summary>Count bookmarks in Chrome's signed-in "Account Bookmarks" file.
+    /// Those bookmarks only show while signed in; restore merges them into the
+    /// local Bookmarks file (BookmarksMerge) so they show without login.</summary>
+    public static Result CountAccountInProfileFolder(string profileFolder) =>
+        CountInFile(Path.Combine(profileFolder, "Account Bookmarks"));
+
+    public static Result CountInFile(string path)
     {
-        var path = Path.Combine(profileFolder, "Bookmarks");
         if (!File.Exists(path)) return new Result(0, false, null);
         try
         {
@@ -78,7 +86,8 @@ public static class BookmarksCounter
     /// <summary>Plain-words note shown after restore so missing-looking bookmarks
     /// are not confused with data loss or login state.</summary>
     public const string VisibilityNote =
-        "Bookmarks show WITHOUT signing in. If you do not see them: press " +
+        "Bookmarks show WITHOUT signing in (account bookmarks are merged into " +
+        "the local Bookmarks file on restore). If you do not see them: press " +
         "Ctrl+Shift+B to show the bookmarks bar, and check chrome://bookmarks " +
         "(look in \"Other bookmarks\" too). Signing in with Chrome Sync may " +
         "merge cloud bookmarks with the restored ones.";
