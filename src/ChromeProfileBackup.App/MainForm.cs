@@ -49,6 +49,7 @@ public sealed partial class MainForm : Form
         Width = 1220;
         Height = 800;
         MinimumSize = new Size(1020, 660);
+        AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10f);
         try
@@ -169,6 +170,7 @@ public sealed partial class MainForm : Form
 
         var body = _theme.MakeBgPanel();
         body.Dock = DockStyle.Fill;
+        body.AutoScroll = true;   // small windows / high DPI: scroll, never clip
 
         page.Controls.Add(body);
         page.Controls.Add(sub);
@@ -244,7 +246,9 @@ public sealed partial class MainForm : Form
         backup.Click += (_, _) => ShowPage("Create Backup");
         var restore = _theme.MakeButton("Restore Backup");
         restore.Click += (_, _) => ShowPage("Restore Backup");
-        buttons.Controls.AddRange(new Control[] { refresh, backup, restore });
+        var loginHelp = _theme.MakeButton("🔑  Login transfer help");
+        loginHelp.Click += (_, _) => ShowLoginTransferHelpDialog();
+        buttons.Controls.AddRange(new Control[] { refresh, backup, restore, loginHelp });
 
         var note = _theme.MakeLabel(
             "Important, honestly: history, bookmarks, extensions and settings are preserved as files. " +
@@ -470,32 +474,27 @@ public sealed partial class MainForm : Form
 
     private string? AskPassword(string title, string prompt)
     {
-        using var form = new Form
+        using var form = MakeFlexibleDialog(title, 480, 260, minWidth: 400, minHeight: 230);
+        var root = new TableLayoutPanel
         {
-            Text = title,
-            Width = 430,
-            Height = 210,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            StartPosition = FormStartPosition.CenterParent,
-            MaximizeBox = false,
-            MinimizeBox = false,
-            BackColor = _theme.Bg,
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
+            Padding = new Padding(18, 14, 18, 14),
         };
-        var label = _theme.MakeLabel(prompt);
-        label.Location = new Point(18, 16);
-        label.AutoSize = false;
-        label.Width = 380;
-        label.Height = 44;
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.Controls.Add(MakeWrapLabel(prompt), 0, 0);
         var box = _theme.MakeTextBox(password: true);
-        box.Location = new Point(18, 66);
-        box.Width = 380;
-        var ok = _theme.MakeButton("Open package", accent: true);
-        ok.Location = new Point(218, 116);
-        ok.DialogResult = DialogResult.OK;
-        var cancel = _theme.MakeButton("Cancel");
-        cancel.Location = new Point(110, 116);
+        box.Dock = DockStyle.Fill;
+        box.Height = 34;
+        root.Controls.Add(box, 0, 1);
+        var cancel = _theme.MakeButton("Cancel", width: 140);
         cancel.DialogResult = DialogResult.Cancel;
-        form.Controls.AddRange(new Control[] { label, box, ok, cancel });
+        var ok = _theme.MakeButton("Open package", accent: true, width: 170);
+        ok.DialogResult = DialogResult.OK;
+        root.Controls.Add(MakeDialogButtonBar(cancel, ok), 0, 2);
+        form.Controls.Add(root);
         form.AcceptButton = ok;
         form.CancelButton = cancel;
         return form.ShowDialog(this) == DialogResult.OK ? box.Text : null;

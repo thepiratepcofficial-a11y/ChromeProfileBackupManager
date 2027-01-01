@@ -38,6 +38,25 @@ public static class ChromeLocator
         catch { return false; }
     }
 
+    /// <summary>Opens Chrome's official Password Manager settings (export/import
+    /// passwords), optionally inside one restored profile. This is Chrome's own
+    /// supported password-transfer route — no extraction or decryption bypass.</summary>
+    public static bool OpenPasswordManagerSettings(string? profileDirectory = null)
+    {
+        var exe = FindChromeExe();
+        if (exe == null) return false;
+        try
+        {
+            var psi = new ProcessStartInfo(exe) { UseShellExecute = true };
+            if (!string.IsNullOrEmpty(profileDirectory))
+                psi.ArgumentList.Add("--profile-directory=" + profileDirectory);
+            psi.ArgumentList.Add(LoginTransferHelp.PasswordManagerSettingsUrl);
+            Process.Start(psi);
+            return true;
+        }
+        catch { return false; }
+    }
+
     public static string? ChromeVersion()
     {
         var exe = FindChromeExe();

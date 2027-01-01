@@ -403,9 +403,12 @@ public sealed partial class MainForm
             "never overwritten without your explicit choice, and a safety backup is created first.\n" +
             "• Optional Chrome registry backup/restore (off by default — profiles do not live in the registry).\n\n" +
             "Honest limits\n" +
-            "• Saved passwords, cookies and Gmail login sessions are protected by Windows DPAPI. After " +
-            "reinstalling Windows they may not decrypt — sign in to each account again manually. " +
-            "History, bookmarks, extensions and settings are preserved as files.\n" +
+            "• Saved passwords, cookies and Gmail login sessions are locked by Windows DPAPI + Chrome " +
+            "app-bound encryption to the old Windows user, so Chrome asks you to sign in again on a " +
+            "new PC — expected, and no data is lost: history, bookmarks, extensions, settings and " +
+            "open tabs are restored. Sign in once per profile, or use Chrome's official password " +
+            "export/import (CSV) per profile — see the Login transfer help button below. This app " +
+            "never extracts passwords or bypasses Windows encryption.\n" +
             "• If you encrypt a backup and forget the password, nobody can open it — including this app.\n" +
             "• Live backup lets Chrome stay open (Volume Shadow Copy snapshot, one admin/UAC prompt; " +
             "shared-read fallback only with your confirmation). Restore needs Chrome closed, because " +
@@ -417,6 +420,11 @@ public sealed partial class MainForm
             10.5f);
         text.AutoSize = false;
         text.Dock = DockStyle.Fill;
+        var loginHelp = _theme.MakeButton("🔑  Login transfer help", accent: true, width: 260);
+        loginHelp.Dock = DockStyle.Bottom;
+        loginHelp.Height = 42;
+        loginHelp.Click += (_, _) => ShowLoginTransferHelpDialog();
         body.Controls.Add(text);
+        body.Controls.Add(loginHelp);
     }
 }

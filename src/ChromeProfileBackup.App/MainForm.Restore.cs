@@ -84,9 +84,7 @@ public sealed partial class MainForm
         top.Controls.Add(browseDest);
 
         var dpapi = _theme.MakeLabel(
-            "⚠ Saved passwords, cookies and Gmail sessions are protected by Windows (DPAPI). On a fresh Windows " +
-            "they may not work — sign in to each Gmail account again manually. History, bookmarks, extensions " +
-            "and settings are restored as files, and profiles appear in Chrome's profile picker with original names.",
+            "⚠ " + LoginTransferHelp.ShortExplanation + " Full steps: Dashboard → Login transfer help.",
             9.5f, muted: true);
         dpapi.AutoSize = false;
         Row(dpapi, 40);
@@ -244,7 +242,11 @@ public sealed partial class MainForm
                 $"Package: {path}\r\nSource User Data: {_restoreManifest.SourceUserDataPath}\r\n" +
                 $"Created by app v{_restoreManifest.AppVersion} on {_restoreManifest.SourceMachineName}\r\n" +
                 string.Join("\r\n", _restoreManifest.Profiles.Select(p =>
-                    $"  {p.DirectoryName} — {p.DisplayName} ({p.UserName}) — {FormatHelpers.Bytes(p.SizeBytes)}"));
+                    $"  {p.DirectoryName} — {p.DisplayName} ({p.UserName}) — {FormatHelpers.Bytes(p.SizeBytes)}" +
+                    (p.BookmarkCount is int bc
+                        ? bc > 0 ? $" — {bc} bookmark(s) in backup"
+                                 : " — 0 bookmarks in backup (none on source PC)"
+                        : "")));
 
             _history.AddOrUpdate(new HistoryEntry
             {
@@ -561,27 +563,33 @@ public sealed partial class MainForm
         };
     }
 
-    /// <summary>Restore-complete dialog with an "open in Chrome" button per restored
-    /// profile, so the owner can verify each one landed in the picker.</summary>
+    /// <summary>Restore-complete dialog: scrollable list of ALL restored profiles
+    /// (100+ safe), each with an "open in Chrome" button, login-transfer help, and a
+    /// Close button anchored in its own bottom row so it can never be cut off.</summary>
     private void ShowRestoreSuccessDialog(RestoreReport report)
     {
-        using var form = new Form
+        using var form = MakeFlexibleDialog("Restore complete", 760, 700,
+            minWidth: 560, minHeight: 480);
+
+        var root = new TableLayoutPanel
         {
-            Text = "Restore complete",
-            Width = 680,
-            Height = 520,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            StartPosition = FormStartPosition.CenterParent,
-            MaximizeBox = false,
-            MinimizeBox = false,
-            BackColor = _theme.Bg,
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 5,
+            Padding = new Padding(18, 14, 18, 14),
         };
-        var summary = _theme.MakeLabel(
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));    // summary
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // scrollable profiles
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));    // bookmarks note
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));    // login note
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));    // button bar
+
+        var summary = MakeWrapLabel(
             $"Restore complete ✓  {report.RestoredProfiles.Count} profile(s) restored.\n" +
             (report.RemappedProfiles.Count > 0
-                ? "Added as new profiles beside the existing ones:\n" +
-                  string.Join("\n", report.RemappedProfiles.Select(r => "  • " + r)) + "\n"
-                : "") +
+                ? $"{report.RemappedProfiles.Count} added as new profiles beside the existing ones " +
+                  "(mapping shown per profile below).\n" : "") +
             (report.SkippedProfiles.Count > 0
                 ? $"Skipped: {string.Join(", ", report.SkippedProfiles)}\n" : "") +
             (report.PathRewriteCount > 0
@@ -589,24 +597,36 @@ public sealed partial class MainForm
             (report.SafetyBackupPath != null
                 ? $"Safety backup: {report.SafetyBackupPath}\n" : "") +
             (report.UndoAvailable
-                ? "Changed your mind? 'Undo Last Restore' puts this PC back as it was.\n" : "") +
-            "\nCheck each profile: open it in Chrome below, or click Chrome's profile icon " +
-            "(top-right) to see all profiles in the picker with their original names. " +
-            "Sign in to each Gmail account manually (DPAPI).", 10f);
-        summary.AutoSize = false;
-        summary.Location = new Point(20, 16);
-        summary.Width = 630;
-        summary.Height = 300;
-        form.Controls.Add(summary);
+                ? "Changed your mind? 'Undo Last Restore' on the Restore page puts this PC back as it was.\n" : "") +
+            "Open a profile below to check it, or click Chrome's profile icon (top-right) " +
+            "to see all profiles in the picker with their original names.", 10.5f);
+        root.Controls.Add(summary, 0, 0);
 
-        int y = 326;
-        foreach (var dir in report.RestoredProfiles.Take(6))
+        // Scrollable profile rows — every restored profile, not just the first few.
+        var rows = new TableLayoutPanel { ColumnCount = 2, RowCount = 0 };
+        rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        rows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210f));
+        var remapByRestored = report.RestoredDirectoryMap
+            .Where(kv => !kv.Key.Equals(kv.Value, StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(kv => kv.Value, kv => kv.Key, StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in report.RestoredProfiles)
         {
             var name = _restoreManifest?.Profiles
                 .FirstOrDefault(p => report.RestoredDirectoryMap.TryGetValue(p.DirectoryName, out var d) && d == dir)
                 ?.DisplayName ?? dir;
-            var open = _theme.MakeButton($"Open {name} ({dir}) in Chrome", width: 420);
-            open.Location = new Point(20, y);
+            var caption = remapByRestored.TryGetValue(dir, out var original)
+                ? $"{name}   ({original} → {dir})"
+                : $"{name}   ({dir})";
+            if (report.RestoredBookmarkCounts.TryGetValue(dir, out var bookmarkCount))
+                caption += bookmarkCount > 0
+                    ? $"   •   {bookmarkCount} bookmark(s) restored"
+                    : "   •   0 bookmarks (none in backup)";
+            var label = MakeWrapLabel(caption, 10.5f);
+            label.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            label.Margin = new Padding(2, 8, 8, 8);
+            var open = _theme.MakeButton("Open in Chrome", width: 200);
+            open.Height = 38;
+            open.Margin = new Padding(0, 3, 0, 3);
             var captured = dir;
             open.Click += (_, _) =>
             {
@@ -615,15 +635,42 @@ public sealed partial class MainForm
                         "Install Chrome, then open the profile picker.",
                         AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             };
-            form.Controls.Add(open);
-            y += 40;
-            if (y > 430) break;
+            int row = rows.RowCount++;
+            rows.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            rows.Controls.Add(label, 0, row);
+            rows.Controls.Add(open, 1, row);
         }
-        var close = _theme.MakeButton("Close", accent: true, width: 160);
-        close.Location = new Point(490, 460);
+        if (report.RestoredProfiles.Count == 0)
+        {
+            rows.RowCount = 1;
+            rows.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            rows.Controls.Add(MakeWrapLabel("No profiles were restored.", muted: true), 0, 0);
+        }
+        root.Controls.Add(MakeScrollArea(rows), 0, 1);
+
+        var bookmarksNote = MakeWrapLabel("⭐  " + BookmarksCounter.VisibilityNote, 10f, muted: true);
+        root.Controls.Add(bookmarksNote, 0, 2);
+        var loginNote = MakeWrapLabel("🔑  " + LoginTransferHelp.ShortExplanation, 10f, muted: true);
+        root.Controls.Add(loginNote, 0, 3);
+
+        var loginHelp = _theme.MakeButton("Login transfer help", width: 210);
+        loginHelp.Click += (_, _) => ShowLoginTransferHelpDialog();
+        var openPasswords = _theme.MakeButton("Open Password Manager", width: 230);
+        openPasswords.Click += (_, _) =>
+        {
+            var first = report.RestoredProfiles.FirstOrDefault();
+            if (!ChromeLocator.OpenPasswordManagerSettings(first))
+                MessageBox.Show(form, "Google Chrome was not found on this PC. " +
+                    "Install Chrome, then open " + LoginTransferHelp.PasswordManagerSettingsUrl,
+                    AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        };
+        var close = _theme.MakeButton("Close", accent: true, width: 150);
         close.DialogResult = DialogResult.OK;
-        form.Controls.Add(close);
+        root.Controls.Add(MakeDialogButtonBar(loginHelp, openPasswords, close), 0, 4);
+
+        form.Controls.Add(root);
         form.AcceptButton = close;
+        form.CancelButton = close;
         form.ShowDialog(this);
     }
 
@@ -631,6 +678,8 @@ public sealed partial class MainForm
     /// Conflict choice dialog. Add-as-new is pre-selected (recommended): on a PC that
     /// already has Chrome profiles, overwriting would destroy the existing logged-in
     /// profile and skipping would mean the restored profile never appears.
+    /// Layout-panel based + scrollable mapping preview, so 100 conflicts and
+    /// 125/150% DPI scaling cannot clip the buttons.
     /// Returns null when the user cancels (restore nothing).
     /// </summary>
     private ConflictAction? AskConflictAction(List<string> conflicts,
@@ -643,81 +692,81 @@ public sealed partial class MainForm
             _restoreManifest!, selected, previewDecisions, destination);
         string NameOf(string dir) => _restoreManifest!.Profiles
             .FirstOrDefault(p => p.DirectoryName == dir)?.DisplayName ?? dir;
-        var previewLines = string.Join("\n", conflicts.Select(c =>
-            $"  • {c} ({NameOf(c)})  →  {preview.GetValueOrDefault(c, c)}"));
 
-        using var form = new Form
+        using var form = MakeFlexibleDialog("Profiles already exist on this PC", 720, 700,
+            minWidth: 560, minHeight: 520);
+
+        var root = new TableLayoutPanel
         {
-            Text = "Profiles already exist on this PC",
-            Width = 640,
-            Height = 470,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            StartPosition = FormStartPosition.CenterParent,
-            MaximizeBox = false,
-            MinimizeBox = false,
-            BackColor = _theme.Bg,
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 8,
+            Padding = new Padding(18, 14, 18, 14),
         };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // intro
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // add-new radio
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // add-new detail
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // mapping preview (scrolls)
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // overwrite radio
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // overwrite detail
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // skip radio + detail
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // button bar
 
-        var intro = _theme.MakeLabel(
-            "This PC already has Chrome profile(s) with the same folder name as in the backup:\n" +
-            string.Join("\n", conflicts.Select(c => $"  • {c} ({NameOf(c)} in the backup)")) +
-            "\n\nWhat should happen to them?", 10f);
-        intro.AutoSize = false;
-        intro.Location = new Point(20, 16);
-        intro.Width = 590;
-        intro.Height = 86;
+        root.Controls.Add(MakeWrapLabel(
+            $"This PC already has {conflicts.Count} Chrome profile folder(s) with the same " +
+            "name as in the backup. What should happen to them?", 10.5f), 0, 0);
 
         var addNew = _theme.MakeRadioButton(
             "Add as new profiles — keep existing + restored both  (recommended)", isChecked: true);
-        addNew.Location = new Point(20, 112);
-        addNew.Width = 590;
-        var addNewDetail = _theme.MakeLabel(
+        addNew.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        root.Controls.Add(addNew, 0, 1);
+        var addNewDetail = MakeWrapLabel(
             "Existing profiles on this PC stay exactly as they are. Restored profiles are added " +
-            "beside them with their original names, so both appear in Chrome's profile picker:\n" +
-            previewLines, 9.5f, muted: true);
-        addNewDetail.AutoSize = false;
-        addNewDetail.Location = new Point(44, 140);
-        addNewDetail.Width = 570;
-        addNewDetail.Height = 74;
+            "beside them with their original names, so both appear in Chrome's profile picker. " +
+            "Exact mapping:", 9.5f, muted: true);
+        addNewDetail.Margin = new Padding(24, 0, 0, 6);
+        root.Controls.Add(addNewDetail, 0, 2);
+
+        var previewBox = _theme.MakeLogBox();
+        previewBox.Text = string.Join("\r\n", conflicts.Select(c =>
+            $"  • {c} ({NameOf(c)})  →  {preview.GetValueOrDefault(c, c)}"));
+        previewBox.Dock = DockStyle.Fill;
+        previewBox.Margin = new Padding(24, 0, 0, 10);
+        root.Controls.Add(previewBox, 0, 3);
 
         var overwrite = _theme.MakeRadioButton("Overwrite existing profiles with the backup versions");
-        overwrite.Location = new Point(20, 224);
-        overwrite.Width = 590;
-        var overwriteDetail = _theme.MakeLabel(
+        overwrite.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        root.Controls.Add(overwrite, 0, 4);
+        var overwriteDetail = MakeWrapLabel(
             "⚠ The existing profile(s) on this PC are replaced — their current logins, history and " +
             "bookmarks are lost" +
             (_restoreSafety.Checked
-                ? " (a safety backup is created first, so you can undo manually)."
+                ? " (a safety backup is created first, so you can undo)."
                 : " and safety backup is OFF, so this cannot be undone."),
             9.5f, muted: true);
-        overwriteDetail.AutoSize = false;
-        overwriteDetail.Location = new Point(44, 252);
-        overwriteDetail.Width = 570;
-        overwriteDetail.Height = 44;
+        overwriteDetail.Margin = new Padding(24, 0, 0, 8);
+        root.Controls.Add(overwriteDetail, 0, 5);
 
+        var skipPanel = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill };
+        skipPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         var skip = _theme.MakeRadioButton("Skip existing profiles — restore only the others");
-        skip.Location = new Point(20, 306);
-        skip.Width = 590;
-        var skipDetail = _theme.MakeLabel(
+        skip.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        skipPanel.Controls.Add(skip, 0, 0);
+        var skipDetail = MakeWrapLabel(
             "The conflicting backup profiles are not restored at all and will not appear in Chrome.",
             9.5f, muted: true);
-        skipDetail.AutoSize = false;
-        skipDetail.Location = new Point(44, 334);
-        skipDetail.Width = 570;
-        skipDetail.Height = 26;
+        skipDetail.Margin = new Padding(24, 0, 0, 4);
+        skipPanel.Controls.Add(skipDetail, 0, 1);
+        root.Controls.Add(skipPanel, 0, 6);
 
-        var ok = _theme.MakeButton("Continue", accent: true, width: 160);
-        ok.Location = new Point(430, 386);
-        ok.DialogResult = DialogResult.OK;
-        var cancel = _theme.MakeButton("Cancel restore", width: 160);
-        cancel.Location = new Point(258, 386);
+        var cancel = _theme.MakeButton("Cancel restore", width: 170);
         cancel.DialogResult = DialogResult.Cancel;
+        var ok = _theme.MakeButton("Continue", accent: true, width: 170);
+        ok.DialogResult = DialogResult.OK;
+        root.Controls.Add(MakeDialogButtonBar(cancel, ok), 0, 7);
 
-        form.Controls.AddRange(new Control[]
-        {
-            intro, addNew, addNewDetail, overwrite, overwriteDetail,
-            skip, skipDetail, ok, cancel,
-        });
+        form.Controls.Add(root);
         form.AcceptButton = ok;
         form.CancelButton = cancel;
 
