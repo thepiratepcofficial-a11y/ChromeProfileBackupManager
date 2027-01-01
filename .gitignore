@@ -1,0 +1,22 @@
+bin/
+obj/
+publish/
+dist/
+*.user
+.vs/
+# Never commit real Chrome profile data or backup packages
+*.cpb
+Local State
+Profile */
+Default/
+
+
+
+
+
+
+
+
+
+
+
